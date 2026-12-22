@@ -1833,7 +1833,8 @@
     "provides": [
       "tool",
       "skills",
-      "ui"
+      "ui",
+      "service"
     ]
   }
 }
