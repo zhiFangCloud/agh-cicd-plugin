@@ -199,7 +199,7 @@ export function startWorkflowRuntime(init, runWorkflow = executeWithInstalledToo
   init.assertCurrent()
   init.ready()
   return {
-    async preflight(source, build, signal) {
+    async preflight(source, build, signal, options = {}) {
       init.assertCurrent()
       if (checkingSource) throw new Error('已有预检在进行，请稍候再试')
       checkingSource = true
@@ -208,6 +208,7 @@ export function startWorkflowRuntime(init, runWorkflow = executeWithInstalledToo
           source,
           build,
           AbortSignal.any([init.signal, signal, AbortSignal.timeout(24_000)]),
+          options,
         )
       } finally {
         checkingSource = false
@@ -461,6 +462,23 @@ export function registerWorkflow(ctx) {
   register('preflight', async ({ source, build }, context) => {
     const errors = sourceBuildFieldErrors(source, build, isAbsolute)
     if (Object.keys(errors).length) return { errors }
+    if (source.kind === 'local') {
+      // 只读预检仅允许检查已登记的项目/构建配置或已保存工作流引用的本地目录，
+      // 避免被用来探测任意路径下文件是否存在。
+      const store = requireStore(context)
+      const settings = withLegacyConfigurations(currentSettings(store))
+      const allowed = new Set(
+        [...settings.workspaces, ...settings.configurations, ...settings.workflows].map(
+          (row) => row.source?.directory,
+        ),
+      )
+      if (!allowed.has(source.directory)) {
+        return { errors: { directory: '该目录未登记为已保存的项目，请先在项目配置中保存后再预检' } }
+      }
+      return {
+        errors: await (await runtime.get()).preflight(source, build, context.signal, { rootCount: allowed.size }),
+      }
+    }
     return { errors: await (await runtime.get()).preflight(source, build, context.signal) }
   })
   register('environment', async (input, context) => {

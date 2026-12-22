@@ -68,12 +68,15 @@ const service = (name, kind, inputSchema, approval = 'never', maxResultBytes = 6
 })
 
 const settingsService = (name, kind, inputSchema) => service(name, kind, inputSchema, 'never', 131072)
+// 除只读查询外，修改工作流配置（可能绑定本地目录或暴露端口）的服务都要求人工审批。
+const approvedSettingsService = (name, kind, inputSchema) =>
+  service(name, kind, inputSchema, 'always', 131072, false)
 
 export const workflowServices = {
   state: settingsService('state', 'query', object({})),
-  save: settingsService('save', 'effect', object({ revision, workflow })),
-  configuration: settingsService('configuration', 'effect', object({ revision, configuration })),
-  part: settingsService(
+  save: approvedSettingsService('save', 'effect', object({ revision, workflow })),
+  configuration: approvedSettingsService('configuration', 'effect', object({ revision, configuration })),
+  part: approvedSettingsService(
     'part',
     'effect',
     object({
@@ -85,12 +88,12 @@ export const workflowServices = {
       },
     }),
   ),
-  manage: settingsService('manage', 'effect', object({ revision, workflow: savedWorkflow })),
+  manage: approvedSettingsService('manage', 'effect', object({ revision, workflow: savedWorkflow })),
   docker: service('docker', 'query', object({})),
   preflight: service('preflight', 'query', object({ source, build })),
-  environment: settingsService('environment', 'effect', object({ revision, environment })),
+  environment: approvedSettingsService('environment', 'effect', object({ revision, environment })),
   removal: service('removal', 'query', object({ kind: removalKind, id: removalId })),
-  remove: settingsService(
+  remove: service(
     'remove',
     'effect',
     object({
@@ -98,10 +101,13 @@ export const workflowServices = {
       kind: oneOf(...removable),
       id: removalId,
     }),
+    'always',
+    131072,
+    true,
   ),
-  run: service('run', 'effect', object({ revision, workflowId: string(64) }, ['revision']), 'never', 65536, true),
+  run: service('run', 'effect', object({ revision, workflowId: string(64) }, ['revision']), 'always', 65536, true),
   status: service('status', 'query', object({ runId: string(64) })),
-  cancel: service('cancel', 'effect', object({ runId: string(64) })),
+  cancel: service('cancel', 'effect', object({ runId: string(64) }), 'always', 65536, true),
 }
 
 export const workflowRuntimeId = 'cicdworkflow'

@@ -40,7 +40,6 @@
           "ui": true,
           "store": true,
           "network": [
-            "aicloud.agnes-ai.cn",
             "*"
           ],
           "tools": {
@@ -151,10 +150,10 @@
                 "additionalProperties": true
               },
               "effectPolicy": {
-                "isDestructive": false,
+                "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -302,10 +301,10 @@
                 "additionalProperties": true
               },
               "effectPolicy": {
-                "isDestructive": false,
+                "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -333,10 +332,10 @@
                 "additionalProperties": true
               },
               "effectPolicy": {
-                "isDestructive": false,
+                "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -436,10 +435,10 @@
                 "additionalProperties": true
               },
               "effectPolicy": {
-                "isDestructive": false,
+                "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -488,10 +487,10 @@
                 "additionalProperties": true
               },
               "effectPolicy": {
-                "isDestructive": false,
+                "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -907,9 +906,9 @@
               "maxResultBytes": 131072,
               "effectPolicy": {
                 "isOpenWorld": false,
-                "isDestructive": false,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1053,9 +1052,9 @@
               "maxResultBytes": 131072,
               "effectPolicy": {
                 "isOpenWorld": false,
-                "isDestructive": false,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1291,9 +1290,9 @@
               "maxResultBytes": 131072,
               "effectPolicy": {
                 "isOpenWorld": false,
-                "isDestructive": false,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1404,9 +1403,9 @@
               "maxResultBytes": 131072,
               "effectPolicy": {
                 "isOpenWorld": false,
-                "isDestructive": false,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1588,9 +1587,9 @@
               "maxResultBytes": 131072,
               "effectPolicy": {
                 "isOpenWorld": false,
-                "isDestructive": false,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1675,10 +1674,10 @@
               "timeoutMs": 30000,
               "maxResultBytes": 131072,
               "effectPolicy": {
-                "isOpenWorld": false,
-                "isDestructive": false,
+                "isOpenWorld": true,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1715,7 +1714,7 @@
                 "isOpenWorld": true,
                 "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -1769,10 +1768,10 @@
               "timeoutMs": 30000,
               "maxResultBytes": 65536,
               "effectPolicy": {
-                "isOpenWorld": false,
-                "isDestructive": false,
+                "isOpenWorld": true,
+                "isDestructive": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             }
@@ -1820,8 +1819,8 @@
     },
     "metadata": {
       "displayName": "CI/CD",
-      "summary": "Project-centric CI/CD: build and deploy each project as one action on local Docker, an SSH runner, or the aisidevops DevOps platform.",
-      "description": "Connect the aisidevops platform with your account and a personal API token (create one at https://sxdevops.aisi-devops.com → avatar → Personal API Token). A project is one local git working copy that builds and deploys as a single combined action on any of three platforms: Local (Docker on this machine), Runner (SSH Linux host with Docker; JumpServer special username or ProxyJump jump host supported), or DevOps platform (auto-creates/links a same-name repo, pushes local HEAD, then builds and deploys with configurable replicas). Every run records stages, logs, image tag and endpoint; runs and deployments can be viewed and stopped from the page or the Agent conversation (approval required per write). Project deletion, credential and runner editing stay page-only.",
+      "summary": "Build, test and deploy projects from AGH: local Docker builds and SSH Runner builds are the primary paths, with optional DevOps platform access.",
+      "description": "Configure a project source (local directory or GitHub repository), build settings, image storage and deployment environment, then run a workflow from the sidebar CI/CD page or ask the Agent in chat. Local Docker builds and SSH Runner builds (Linux host with Docker over SSH; JumpServer special username or ProxyJump supported) are the primary paths. DevOps platform access is supplementary and requires a platform account and personal API token. Every run records stages, logs, image tag, container and endpoint.",
       "locales": {
         "zh-CN": {
           "displayName": "CI/CD",

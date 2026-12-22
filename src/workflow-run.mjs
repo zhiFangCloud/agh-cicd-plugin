@@ -28,7 +28,9 @@ function localTarCommand() {
 
 const buildTimeout = 20 * 60_000
 const outputLimit = 9000
-const excluded = /^(?:\.git|\.agh|\.ssh|node_modules|\.env(?:\..*)?|id_(?:rsa|ed25519)(?:\.pub)?)$/iu
+// 构建快照与远端打包统一的敏感文件/目录排除规则（凭据、密钥、环境文件、常见本机凭据目录）。
+const excluded =
+  /^(?:\.git|\.agh|\.agh-local|\.ssh|node_modules|\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|.*\.(?:pem|key|p12|pfx)|\.aws|\.kube|\.docker|\.agnes|kubeconfig|.*\.kubeconfig)$/iu
 const quote = (arg) => `'${String(arg).replaceAll("'", "'\\''")}'`
 
 export function localCommand(command, args, { cwd, signal, timeoutMs = 60_000 } = {}) {
@@ -199,7 +201,15 @@ function configuredBuildPath(source, path) {
     : resolve(source.directory, path)
 }
 
-export async function checkLocalBuild(directory, build, signal, configuredSource = { kind: 'local', directory }) {
+export async function checkLocalBuild(
+  directory,
+  build,
+  signal,
+  configuredSource = { kind: 'local', directory },
+  options = {},
+) {
+  // rootCount > 0 时只判断根目录是否存在（只读查询不得探测任意路径下文件是否存在）。
+  const rootCount = Number.isInteger(options.rootCount) ? options.rootCount : Number.POSITIVE_INFINITY
   const source = await realpath(directory).catch((error) => {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
     return null
@@ -207,6 +217,7 @@ export async function checkLocalBuild(directory, build, signal, configuredSource
   if (!source || !(await lstat(source)).isDirectory()) {
     return { directory: `找不到项目目录 ${configuredBuildPath(configuredSource, '.')}，请检查代码来源。` }
   }
+  if (rootCount > 0) return {}
   const errors = {}
   for (const [key, path, kind] of buildPaths(build)) {
     let entry = source
@@ -235,8 +246,8 @@ export async function checkLocalBuild(directory, build, signal, configuredSource
 
 const cloneArgs = (source) => ['--depth', '1', '--single-branch', '--branch', source.ref]
 
-export async function checkWorkflowSource(source, build, signal) {
-  if (source.kind === 'local') return checkLocalBuild(source.directory, build, signal)
+export async function checkWorkflowSource(source, build, signal, options = {}) {
+  if (source.kind === 'local') return checkLocalBuild(source.directory, build, signal, undefined, options)
   const temporary = await mkdtemp(join(tmpdir(), 'agh-ci-check-'))
   try {
     const options = { cwd: temporary, signal, timeoutMs: 18_000 }

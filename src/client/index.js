@@ -1084,12 +1084,43 @@ function WorkflowPage({ services, binding, Legacy }) {
   }
 
   async function persist(name, input, success, close = false) {
-    const receipt = await services.effect(service(name), input, { operationId: crypto.randomUUID() })
+    const operationId = crypto.randomUUID()
+    const receipt = await effectWithApproval(() =>
+      services.effect(service(name), input, { operationId }),
+    )
+    if (approvalPending(receipt)) throw new Error('等待「操作审批」中允许后重试。')
     const output = fromReceipt(receipt)
     if (!live.current) return
     if (output.settings) setSnapshot((previous) => previous && { ...previous, settings: output.settings })
     if (close) setDialog(null)
     setNotice(success)
+  }
+
+  // Services with requiresApproval=always ask in the native approval surface. Retry with the
+  // same operationId until the receipt settles; stop early when the approval is rejected,
+  // expired or withdrawn so the page does not wait for the full timeout.
+  async function effectWithApproval(call, { timeoutMs = 90_000 } = {}) {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const receipt = await call()
+      if (receipt?.state === 'approval-required') {
+        const status = receipt.approvalStatus
+        if (status === 'rejected' || status === 'expired' || status === 'withdrawn') return receipt
+        if (Date.now() > deadline) return receipt
+        await new Promise((resolve) => setTimeout(resolve, 1800))
+        continue
+      }
+      if (receipt?.state === 'running') {
+        if (Date.now() > deadline) return receipt
+        await new Promise((resolve) => setTimeout(resolve, 1800))
+        continue
+      }
+      return receipt
+    }
+  }
+
+  function approvalPending(receipt) {
+    return receipt?.state === 'approval-required' || receipt?.state === 'running'
   }
 
   function resetFeedback() {
@@ -1135,12 +1166,16 @@ function WorkflowPage({ services, binding, Legacy }) {
     if (!references || references.length) return
     void act(async () => {
       const runner = kind === 'runner'
-      const receipt = await services.effect(
-        runner ? 'cicd.runner.delete' : service('remove'),
-        runner ? { id } : { kind, id, revision },
-        { operationId: crypto.randomUUID() },
+      const operationId = crypto.randomUUID()
+      const receipt = await effectWithApproval(() =>
+        services.effect(
+          runner ? 'cicd.runner.delete' : service('remove'),
+          runner ? { id } : { kind, id, revision },
+          { operationId },
+        ),
       )
       if (!live.current) return
+      if (approvalPending(receipt)) throw new Error('等待「操作审批」中允许后重试。')
       const output = receipt.output
       if (receipt.state !== 'completed' || !(runner ? output?.deleted : output?.ok)) {
         const detail = receipt.error?.message ?? output?.error?.message ?? output?.error
@@ -1368,7 +1403,11 @@ function WorkflowPage({ services, binding, Legacy }) {
         if (!local.version) throw new Error(local.error ?? '无法确认本机 Docker 可用')
         version = local.version
       } else {
-        const receipt = await services.effect('cicd.runner.test', { id: host }, { operationId: crypto.randomUUID() })
+        const operationId = crypto.randomUUID()
+        const receipt = await effectWithApproval(() =>
+          services.effect('cicd.runner.test', { id: host }, { operationId }),
+        )
+        if (approvalPending(receipt)) throw new Error('等待「操作审批」中允许后重试。')
         if (receipt.state !== 'completed') throw new Error(receipt.error?.message ?? 'SSH 检测未完成')
         if (receipt.output?.ok === false)
           throw new Error(receipt.output.error?.message ?? 'SSH 检测失败')

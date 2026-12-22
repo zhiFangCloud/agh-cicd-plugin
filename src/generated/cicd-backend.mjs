@@ -4825,7 +4825,7 @@ var require_poly1305 = __commonJS({
         var u = {}, w;
         for (w in b) b.hasOwnProperty(w) && (u[w] = b[w]);
         var x = "object" === typeof window, y = "function" === typeof importScripts, z = "object" === typeof process && "object" === typeof process.versions && "string" === typeof process.versions.node, B = "", C, D, E, F, G;
-        if (z) B = y ? __require("path").dirname(B) + "/" : __dirname + "/", C = function(a, c) {
+        if (z) B = y ? __require("path").dirname(B) + "/" : (typeof __dirname !== "undefined" ? __dirname : __require("path").dirname(import.meta.url)) + "/", C = function(a, c) {
           var d = H(a);
           if (d) return c ? d : d.toString();
           F || (F = __require("fs"));
@@ -7942,7 +7942,7 @@ var require_agent = __commonJS({
       const RET_ERR_BINSTDIN = 13;
       const RET_ERR_BINSTDOUT = 14;
       const RET_ERR_BADLEN = 15;
-      const EXEPATH = resolve2(__dirname, "..", "util/pagent.exe");
+      const EXEPATH = resolve2(/* bundled ESM: no CommonJS __dirname */ (typeof __dirname !== "undefined" && __dirname) || process.cwd(), "..", "util/pagent.exe");
       const ERROR = {
         [RET_ERR_BADARGS]: new Error("Invalid pagent.exe arguments"),
         [RET_ERR_UNAVAILABLE]: new Error("Pageant is not running"),
@@ -20606,6 +20606,8 @@ import { dirname, join as join2, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -20732,6 +20734,7 @@ var defaultLocalRun = (command, args, options = {}) => new Promise((resolve2) =>
       timeout: options.timeoutMs,
       maxBuffer: 32 * 1024 * 1024,
       windowsHide: true,
+      ...options.env ? { env: options.env } : {},
       ...options.signal ? { signal: options.signal } : {}
     },
     (error, stdout, stderr) => {
@@ -20922,8 +20925,12 @@ var LocalCloud = class {
     let workspaceWritable = false;
     if (settings.workspaceRoot.trim()) {
       try {
-        mkdirSync(settings.workspaceRoot, { recursive: true });
-        workspaceWritable = statSync(settings.workspaceRoot).isDirectory();
+        // 只读查询不得创建目录：只检查已存在的工作区是否可访问、可写。
+        const stat = statSync(settings.workspaceRoot);
+        workspaceWritable = stat.isDirectory();
+        if (workspaceWritable) {
+          accessSync(settings.workspaceRoot, constants.W_OK ?? 2);
+        }
       } catch {
         workspaceWritable = false;
       }
@@ -21589,15 +21596,6 @@ function abortableSleep(ms, signal) {
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
-function authedGitUrl(gitUrl, account, token) {
-  if (!/^https:\/\//.test(gitUrl)) {
-    throw new Error("PUSH_FAILED: \u4EC5\u652F\u6301\u901A\u8FC7 HTTPS \u5730\u5740\u63A8\u9001\u5E73\u53F0\u4ED3\u5E93");
-  }
-  return gitUrl.replace(
-    /^https:\/\//,
-    `https://${encodeURIComponent(account)}:${encodeURIComponent(token)}@`
-  );
-}
 function scrubSecrets(text, config) {
   if (!config) return text;
   const secrets = [
@@ -21609,6 +21607,45 @@ function scrubSecrets(text, config) {
   let out = text;
   for (const secret of secrets) out = out.split(secret).join("***");
   return out;
+}
+/**
+ * Builds a temporary GIT_ASKPASS helper for authenticating to the DevOps platform without
+ * placing the account/token in command-line arguments or in .git/config. The remote URL stays
+ * plain; git asks the helper for username/password through a git-internal 0600 script.
+ */
+function askpassAuth(config, label) {
+  const dir = mkdtempSync(join(tmpdir(), `agh-git-${label}-`));
+  const script = join(dir, process.platform === "win32" ? "askpass.cmd" : "askpass.sh");
+  const username = config.account;
+  const password = config.token;
+  if (process.platform === "win32") {
+    writeFileSync(
+      script,
+      `@echo off\r\nif /i "%~1"=="Username for" (echo %AGH_GIT_ASKPASS_USER%) else (echo %AGH_GIT_ASKPASS_TOKEN%)\r\n`
+    );
+  } else {
+    writeFileSync(
+      script,
+      `#!/bin/sh\ncase "$1" in\n  *sername*) printf '%s\\n' "$AGH_GIT_ASKPASS_USER" ;;\n  *) printf '%s\\n' "$AGH_GIT_ASKPASS_TOKEN" ;;\nesac\n`,
+      { mode: 448 }
+    );
+  }
+  return {
+    env: {
+      ...process.env,
+      GIT_ASKPASS: script,
+      GIT_TERMINAL_PROMPT: "0",
+      AGH_GIT_ASKPASS_USER: username,
+      AGH_GIT_ASKPASS_TOKEN: password
+    },
+    config: ["-c", "credential.helper="],
+    cleanup() {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+      }
+    }
+  };
 }
 function mapDeployState(state) {
   switch (state) {
@@ -21667,16 +21704,30 @@ var ProjectService = class {
       localReady
     };
   }
-  /** Saves DevOps platform credentials. A blank token keeps the stored token. */
+  /** Saves DevOps platform credentials. A blank token keeps the stored token only for the same endpoint. */
   saveCloudConfig(input) {
     const existing = this.store.readConfig();
     const endpoint = input.endpoint.trim().replace(/\/+$/, "").replace(/\/cicd\/v1$/, "");
-    if (!/^https?:\/\//.test(endpoint)) {
-      throw new Error("INVALID_ENDPOINT: \u5730\u5740\u5FC5\u987B\u4EE5 http:// \u6216 https:// \u5F00\u5934");
+    let parsedEndpoint;
+    try {
+      parsedEndpoint = new URL(endpoint);
+    } catch {
+      throw new Error("INVALID_ENDPOINT: \u5730\u5740\u683C\u5F0F\u4E0D\u6B63\u786E");
+    }
+    if (parsedEndpoint.username || parsedEndpoint.password) {
+      throw new Error("INVALID_ENDPOINT: \u5730\u5740\u4E0D\u5F97\u5305\u542B\u7528\u6237\u540D\u6216\u5BC6\u7801");
+    }
+    const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(parsedEndpoint.hostname);
+    if (parsedEndpoint.protocol !== "https:" && !(parsedEndpoint.protocol === "http:" && loopback)) {
+      throw new Error("INVALID_ENDPOINT: \u5E73\u53F0\u5730\u5740\u5FC5\u987B\u4F7F\u7528 https://\uFF08\u4EC5\u672C\u673A\u56DE\u73AF\u5730\u5740\u5141\u8BB8 http://\uFF09");
     }
     const account = input.account.trim();
     if (!account) throw new Error("INVALID_ACCOUNT: \u5E73\u53F0\u8D26\u53F7\u4E0D\u80FD\u4E3A\u7A7A");
-    const token = input.token?.trim() || existing?.token || "";
+    const endpointChanged = existing !== void 0 && existing.endpoint !== endpoint;
+    if (endpointChanged && !input.token?.trim()) {
+      throw new Error("TOKEN_REQUIRED: \u66F4\u6539\u5E73\u53F0\u5730\u5740\u65F6\u9700\u8981\u91CD\u65B0\u586B\u5199\u4E2A\u4EBA\u4EE4\u724C\uFF0C\u4E0D\u4F1A\u6CBF\u7528\u65E7\u4EE4\u724C");
+    }
+    const token = input.token?.trim() || (endpointChanged ? "" : existing?.token) || "";
     if (!token) throw new Error("INVALID_TOKEN: \u4E2A\u4EBA\u4EE4\u724C\u4E0D\u80FD\u4E3A\u7A7A");
     const registryHost = input.registryHost !== void 0 ? input.registryHost.trim() : existing?.registryHost ?? "";
     this.store.writeConfig({
@@ -21927,8 +21978,27 @@ var ProjectService = class {
     if (project.cloud) {
       const config = this.cloudConfig();
       const plainUrl = project.cloud.gitUrl;
-      const cloneUrl = config ? authedGitUrl(plainUrl, config.account, config.token) : plainUrl;
-      const cloned = await this.gitRun("git", ["clone", cloneUrl, target], { timeoutMs: 18e4 });
+      const auth = config ? askpassAuth(config, "clone") : null;
+      try {
+        const cloned = await this.gitRun("git", ["clone", ...auth ? ["-c", "credential.helper=", ...auth.config] : [], plainUrl, target], {
+          timeoutMs: 18e4,
+          ...auth ? { env: auth.env } : {}
+        });
+        if (cloned.code !== 0) {
+          throw new Error(
+            `LOCAL_CLONE_FAILED: \u514B\u9686\u5E73\u53F0\u4ED3\u5E93\u5931\u8D25\uFF1A${firstLine2(scrubSecrets(cloned.stderr || cloned.stdout, config))}`
+          );
+        }
+      } catch (error) {
+        try {
+          rmSync2(target, { recursive: true, force: true });
+        } catch {
+        }
+        if (error instanceof Error && error.message.startsWith("LOCAL_CLONE_FAILED")) throw error;
+        throw new Error(`LOCAL_CLONE_FAILED: \u514B\u9686\u5E73\u53F0\u4ED3\u5E93\u5931\u8D25\uFF1A${firstLine2(scrubSecrets(errorMessage(error), config))}`);
+      } finally {
+        auth?.cleanup();
+      }
       if (cloned.code !== 0) {
         try {
           rmSync2(target, { recursive: true, force: true });
@@ -22322,11 +22392,17 @@ var ProjectService = class {
       const branch = binding.defaultBranch || "main";
       this.appendLog(run, `$ git push ${binding.gitUrl} HEAD:${branch}`);
       persist();
-      const push = await this.gitRun(
-        "git",
-        ["push", authedGitUrl(binding.gitUrl, config.account, config.token), `HEAD:refs/heads/${branch}`],
-        { cwd: project.localDir, timeoutMs: 18e4 }
-      );
+      const auth = askpassAuth(config, "push");
+      let push;
+      try {
+        push = await this.gitRun(
+          "git",
+          ["-c", "credential.helper=", ...auth.config, "push", binding.gitUrl, `HEAD:refs/heads/${branch}`],
+          { cwd: project.localDir, timeoutMs: 18e4, env: auth.env }
+        );
+      } finally {
+        auth.cleanup();
+      }
       if (push.code !== 0) {
         const raw = `${push.stderr}
 ${push.stdout}`;
@@ -23201,8 +23277,12 @@ var RunnerManager = class {
     if (authType !== "key" && authType !== "password") {
       throw new Error("INVALID_AUTH: \u8BA4\u8BC1\u65B9\u5F0F\u53EA\u80FD\u662F key \u6216 password");
     }
-    const privateKey = input.privateKey !== void 0 && input.privateKey.trim() !== "" ? input.privateKey : existing?.privateKey;
-    const password = input.password !== void 0 && input.password.trim() !== "" ? input.password : existing?.password;
+    const addressChanged = existing !== void 0 && (existing.host !== host || existing.port !== port || existing.username !== username);
+    const privateKey = input.privateKey !== void 0 && input.privateKey.trim() !== "" ? input.privateKey : addressChanged ? void 0 : existing?.privateKey;
+    const password = input.password !== void 0 && input.password.trim() !== "" ? input.password : addressChanged ? void 0 : existing?.password;
+    if (addressChanged && !privateKey && !password) {
+      throw new Error("ADDRESS_CHANGED: \u4FEE\u6539\u8FDE\u63A5\u5730\u5740\u6216\u7528\u6237\u540D\u65F6\u9700\u8981\u91CD\u65B0\u586B\u5199\u5BC6\u7801\u6216\u79C1\u94A5\uFF0C\u4E0D\u4F1A\u6CBF\u7528\u5DF2\u4FDD\u5B58\u7684\u51ED\u636E");
+    }
     if (authType === "key") {
       if (!privateKey || !/BEGIN [A-Z ]*PRIVATE KEY/.test(privateKey)) {
         throw new Error("INVALID_KEY: \u79C1\u94A5\u8BA4\u8BC1\u9700\u8981\u586B\u5199\u6709\u6548\u7684 PEM / OpenSSH \u79C1\u94A5");
@@ -23218,8 +23298,7 @@ var RunnerManager = class {
     if (fingerprint && !FINGERPRINT_PATTERN.test(fingerprint)) {
       throw new Error("INVALID_FINGERPRINT: \u4E3B\u673A\u6307\u7EB9\u683C\u5F0F\u5E94\u4E3A SHA256:<base64>");
     }
-    const hostChanged = existing !== void 0 && (existing.host !== host || existing.port !== port);
-    const effectiveFingerprint = fingerprint ?? (hostChanged ? void 0 : existing?.fingerprint);
+    const effectiveFingerprint = fingerprint ?? (addressChanged ? void 0 : existing?.fingerprint);
     const jump = this.resolveJump(input.jump, input.removeJump === true, existing?.jump);
     const config = {
       id: existing?.id ?? randomUUID3(),
@@ -23260,8 +23339,12 @@ var RunnerManager = class {
     if (authType !== "key" && authType !== "password") {
       throw new Error("INVALID_JUMP_AUTH: \u8DF3\u677F\u673A\u8BA4\u8BC1\u65B9\u5F0F\u53EA\u80FD\u662F key \u6216 password");
     }
-    const privateKey = inputJump?.privateKey !== void 0 && inputJump.privateKey.trim() !== "" ? inputJump.privateKey : base?.privateKey;
-    const password = inputJump?.password !== void 0 && inputJump.password.trim() !== "" ? inputJump.password : base?.password;
+    const addressChanged = base !== void 0 && (base.host !== host || base.port !== port || base.username !== username);
+    const privateKey = inputJump?.privateKey !== void 0 && inputJump.privateKey.trim() !== "" ? inputJump.privateKey : addressChanged ? void 0 : base?.privateKey;
+    const password = inputJump?.password !== void 0 && inputJump.password.trim() !== "" ? inputJump.password : addressChanged ? void 0 : base?.password;
+    if (addressChanged && !privateKey && !password) {
+      throw new Error("ADDRESS_CHANGED: \u4FEE\u6539\u8DF3\u677F\u673A\u5730\u5740\u6216\u7528\u6237\u540D\u65F6\u9700\u8981\u91CD\u65B0\u586B\u5199\u51ED\u636E\uFF0C\u4E0D\u4F1A\u6CBF\u7528\u5DF2\u4FDD\u5B58\u7684\u51ED\u636E");
+    }
     if (authType === "key") {
       if (!privateKey || !/BEGIN [A-Z ]*PRIVATE KEY/.test(privateKey)) {
         throw new Error("INVALID_JUMP_KEY: \u8DF3\u677F\u673A\u79C1\u94A5\u8BA4\u8BC1\u9700\u8981\u586B\u5199\u6709\u6548\u7684 PEM / OpenSSH \u79C1\u94A5");
@@ -23273,7 +23356,6 @@ var RunnerManager = class {
     if (fingerprint && !FINGERPRINT_PATTERN.test(fingerprint)) {
       throw new Error("INVALID_FINGERPRINT: \u8DF3\u677F\u673A\u4E3B\u673A\u6307\u7EB9\u683C\u5F0F\u5E94\u4E3A SHA256:<base64>");
     }
-    const addressChanged = base !== void 0 && (base.host !== host || base.port !== port);
     const effectiveFingerprint = fingerprint ?? (addressChanged ? void 0 : base?.fingerprint);
     return {
       host,
@@ -23354,6 +23436,30 @@ var RunnerManager = class {
     } catch (error) {
       return { ok: false, verified: false, error: errorMessage(error) };
     }
+    if (input.id !== void 0) {
+      const existing = this.runners().find((runner) => runner.id === input.id);
+      if (!existing) return { ok: false, verified: false, error: "NOT_FOUND: Runner \u4E0D\u5B58\u5728" };
+      const targetChanged =
+        candidate.host !== existing.host || candidate.port !== existing.port || candidate.username !== existing.username;
+      const jumpChanged =
+        (existing.jump?.host ?? "") !== (candidate.jump?.host ?? "") ||
+        (existing.jump?.port ?? 0) !== (candidate.jump?.port ?? 0) ||
+        (existing.jump?.username ?? "") !== (candidate.jump?.username ?? "");
+      if (targetChanged || jumpChanged) {
+        return {
+          ok: false,
+          verified: false,
+          error: "ADDRESS_CHANGED: \u6D4B\u8BD5\u5DF2\u4FDD\u5B58\u7684 Runner \u65F6\u4E0D\u5F97\u6539\u53D8\u8FDE\u63A5\u5730\u5740\u6216\u8DF3\u677F\u673A\uFF1B\u8BF7\u5148\u4FDD\u5B58\u65B0\u914D\u7F6E\u5E76\u91CD\u65B0\u786E\u8BA4\u4E3B\u673A\u6307\u7EB9"
+        };
+      }
+      if (existing.fingerprint !== void 0 && (input.expectedFingerprint !== void 0 || candidate.fingerprint !== existing.fingerprint)) {
+        return {
+          ok: false,
+          verified: false,
+          error: "FINGERPRINT_CHANGED: \u4E0D\u5F97\u8986\u76D6\u5DF2\u4FDD\u5B58\u7684\u4E3B\u673A\u6307\u7EB9"
+        };
+      }
+    }
     const expected = input.expectedFingerprint ?? candidate.fingerprint;
     const expectedJump = candidate.jump ? input.expectedJumpFingerprint ?? candidate.jump.fingerprint : void 0;
     let session;
@@ -23408,8 +23514,7 @@ var RunnerManager = class {
       );
     }
     if (runnerLocks.has(runner.id)) {
-      const owner = this.requireRunner(runnerLocks.get(runner.id) ?? "");
-      throw new Error(`RUNNER_BUSY: Runner\u300C${owner.name}\u300D\u6B63\u5728\u6267\u884C\u5176\u4ED6\u4EFB\u52A1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5`);
+      throw new Error(`RUNNER_BUSY: Runner\u300C${runner.name}\u300D\u6B63\u5728\u6267\u884C\u5176\u4ED6\u4EFB\u52A1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5`);
     }
     const head = await this.localRun("git", ["rev-parse", "HEAD"], { cwd: repoDir2 });
     if (head.code !== 0 || !head.stdout.trim()) {
@@ -23475,8 +23580,30 @@ var RunnerManager = class {
           "-czf",
           archiveName,
           "--exclude=.git",
+          "--exclude=.agh",
           "--exclude=.agh-local",
+          "--exclude=.ssh",
           "--exclude=node_modules",
+          "--exclude=.env",
+          "--exclude=.env.*",
+          "--exclude=id_rsa",
+          "--exclude=id_rsa.pub",
+          "--exclude=id_ed25519",
+          "--exclude=id_ed25519.pub",
+          "--exclude=id_ecdsa",
+          "--exclude=id_ecdsa.pub",
+          "--exclude=id_dsa",
+          "--exclude=id_dsa.pub",
+          "--exclude=*.pem",
+          "--exclude=*.key",
+          "--exclude=*.p12",
+          "--exclude=*.pfx",
+          "--exclude=.aws",
+          "--exclude=.kube",
+          "--exclude=.docker",
+          "--exclude=.agnes",
+          "--exclude=*.kubeconfig",
+          "--exclude=kubeconfig",
           "-C",
           repoDir2,
           "."
@@ -23488,14 +23615,46 @@ var RunnerManager = class {
         throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u5DE5\u4F5C\u533A\u5931\u8D25\uFF1A${firstLine3(tar.stderr || tar.stdout)}`);
       }
     } else {
-      const git = await this.localRun(
-        "git",
-        ["archive", "--format=tar.gz", "-o", archivePath, "HEAD"],
-        { cwd: repoDir2, timeoutMs: 6e4 }
+      // 提交模式同样走工作区打包（排除敏感目录并跳过符号链接），避免 git archive 把符号链接和密钥带进归档。
+      const tar = await this.localRun(
+        "tar",
+        [
+          "-czf",
+          archiveName,
+          "--exclude=.git",
+          "--exclude=.agh",
+          "--exclude=.agh-local",
+          "--exclude=.ssh",
+          "--exclude=node_modules",
+          "--exclude=.env",
+          "--exclude=.env.*",
+          "--exclude=id_rsa",
+          "--exclude=id_rsa.pub",
+          "--exclude=id_ed25519",
+          "--exclude=id_ed25519.pub",
+          "--exclude=id_ecdsa",
+          "--exclude=id_ecdsa.pub",
+          "--exclude=id_dsa",
+          "--exclude=id_dsa.pub",
+          "--exclude=*.pem",
+          "--exclude=*.key",
+          "--exclude=*.p12",
+          "--exclude=*.pfx",
+          "--exclude=.aws",
+          "--exclude=.kube",
+          "--exclude=.docker",
+          "--exclude=.agnes",
+          "--exclude=*.kubeconfig",
+          "--exclude=kubeconfig",
+          "-C",
+          repoDir2,
+          "."
+        ],
+        { cwd: tempDir, timeoutMs: 6e4 }
       );
-      if (git.code !== 0) {
+      if (tar.code !== 0) {
         rmSync3(tempDir, { recursive: true, force: true });
-        throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u63D0\u4EA4\u5931\u8D25\uFF1A${firstLine3(git.stderr || git.stdout)}`);
+        throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u5DE5\u4F5C\u533A\u5931\u8D25\uFF1A${firstLine3(tar.stderr || tar.stdout)}`);
       }
     }
     return { archivePath };
@@ -23994,17 +24153,17 @@ function normalizeLocal(value) {
 
 // packages/cicd-plugin/src/index.ts
 var APPROVAL = {
-  "cicd.project.create": "never",
+  "cicd.project.create": "always",
   "cicd.project.update": "never",
   "cicd.project.init.local": "never",
   "cicd.project.delete": "always",
   "cicd.run.start": "always",
   "cicd.run.stop": "always",
   "cicd.config.save": "always",
-  "cicd.local.save": "never",
-  "cicd.runner.save": "never",
-  "cicd.runner.delete": "never",
-  "cicd.runner.test": "never"
+  "cicd.local.save": "always",
+  "cicd.runner.save": "always",
+  "cicd.runner.delete": "always",
+  "cicd.runner.test": "always"
 };
 var COMMON = {
   scope: "profile",
@@ -24524,11 +24683,11 @@ var main = defineAgnesPlugin({
         ),
         meta: {
           isReadOnly: false,
-          isDestructive: false,
+          isDestructive: true,
           isConcurrencySafe: false,
           isOpenWorld: true,
           replay: "never",
-          requiresApproval: "never"
+          requiresApproval: "always"
         },
         async execute(input, context) {
           context.signal.throwIfAborted();
