@@ -1,0 +1,47 @@
+{
+  "client": {
+    "entry": "./index.js",
+    "styles": [],
+    "slots": [],
+    "publicConfig": {
+      "label": "CI/CD"
+    },
+    "services": [
+      "cicd.config.status",
+      "cicd.config.save",
+      "cicd.local.save",
+      "cicd.local.status",
+      "cicd.quota.get",
+      "cicd.runner.list",
+      "cicd.runner.save",
+      "cicd.runner.delete",
+      "cicd.runner.test",
+      "cicd.project.list",
+      "cicd.project.create",
+      "cicd.project.update",
+      "cicd.project.init.local",
+      "cicd.project.delete",
+      "cicd.run.start",
+      "cicd.run.status",
+      "cicd.run.logs",
+      "cicd.run.stop"
+    ],
+    "projections": [],
+    "id": "cicd",
+    "lifetime": "profile",
+    "homeEntries": [
+      {
+        "id": "cicd",
+        "placement": "secondary",
+        "navigation": {
+          "title": "CI/CD",
+          "titles": {
+            "zh-CN": "CI/CD"
+          },
+          "icon": "plugin",
+          "order": 40
+        }
+      }
+    ]
+  }
+}

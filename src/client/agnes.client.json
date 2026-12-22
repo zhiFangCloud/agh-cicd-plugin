@@ -1,0 +1,53 @@
+{
+  "client": {
+    "id": "cicd",
+    "entry": "./index.js",
+    "styles": [
+      "./styles.css"
+    ],
+    "lifetime": "profile",
+    "supportsAdditiveUi": true,
+    "homeEntries": [
+      {
+        "id": "cicd",
+        "placement": "primary"
+      }
+    ],
+    "services": [
+      "cicd.config.status",
+      "cicd.config.save",
+      "cicd.local.save",
+      "cicd.local.status",
+      "cicd.quota.get",
+      "cicd.runner.list",
+      "cicd.runner.save",
+      "cicd.runner.delete",
+      "cicd.runner.test",
+      "cicd.project.list",
+      "cicd.project.create",
+      "cicd.project.update",
+      "cicd.project.init.local",
+      "cicd.project.delete",
+      "cicd.run.start",
+      "cicd.run.status",
+      "cicd.run.logs",
+      "cicd.run.stop",
+      "cicd.workflow.state",
+      "cicd.workflow.save",
+      "cicd.workflow.configuration",
+      "cicd.workflow.part",
+      "cicd.workflow.manage",
+      "cicd.workflow.docker",
+      "cicd.workflow.preflight",
+      "cicd.workflow.environment",
+      "cicd.workflow.removal",
+      "cicd.workflow.remove",
+      "cicd.workflow.run",
+      "cicd.workflow.status",
+      "cicd.workflow.cancel"
+    ],
+    "publicConfig": {
+      "label": "CI/CD"
+    }
+  }
+}
