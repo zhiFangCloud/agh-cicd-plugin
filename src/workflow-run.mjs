@@ -201,15 +201,7 @@ function configuredBuildPath(source, path) {
     : resolve(source.directory, path)
 }
 
-export async function checkLocalBuild(
-  directory,
-  build,
-  signal,
-  configuredSource = { kind: 'local', directory },
-  options = {},
-) {
-  // rootCount > 0 时只判断根目录是否存在（只读查询不得探测任意路径下文件是否存在）。
-  const rootCount = Number.isInteger(options.rootCount) ? options.rootCount : Number.POSITIVE_INFINITY
+export async function checkLocalBuild(directory, build, signal, configuredSource = { kind: 'local', directory }) {
   const source = await realpath(directory).catch((error) => {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
     return null
@@ -217,7 +209,6 @@ export async function checkLocalBuild(
   if (!source || !(await lstat(source)).isDirectory()) {
     return { directory: `找不到项目目录 ${configuredBuildPath(configuredSource, '.')}，请检查代码来源。` }
   }
-  if (rootCount > 0) return {}
   const errors = {}
   for (const [key, path, kind] of buildPaths(build)) {
     let entry = source
@@ -246,8 +237,8 @@ export async function checkLocalBuild(
 
 const cloneArgs = (source) => ['--depth', '1', '--single-branch', '--branch', source.ref]
 
-export async function checkWorkflowSource(source, build, signal, options = {}) {
-  if (source.kind === 'local') return checkLocalBuild(source.directory, build, signal, undefined, options)
+export async function checkWorkflowSource(source, build, signal) {
+  if (source.kind === 'local') return checkLocalBuild(source.directory, build, signal)
   const temporary = await mkdtemp(join(tmpdir(), 'agh-ci-check-'))
   try {
     const options = { cwd: temporary, signal, timeoutMs: 18_000 }

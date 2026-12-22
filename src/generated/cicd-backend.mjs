@@ -21619,9 +21619,10 @@ function askpassAuth(config, label) {
   const username = config.account;
   const password = config.token;
   if (process.platform === "win32") {
+    // git passes e.g. "Username for 'https://host': " / "Password for '...': "; match by substring.
     writeFileSync(
       script,
-      `@echo off\r\nif /i "%~1"=="Username for" (echo %AGH_GIT_ASKPASS_USER%) else (echo %AGH_GIT_ASKPASS_TOKEN%)\r\n`
+      `@echo off\r\nsetlocal EnableDelayedExpansion\r\nset "PROMPT=%~1"\r\nif not "!PROMPT:Username=!"=="!PROMPT!" (\r\n  echo %AGH_GIT_ASKPASS_USER%\r\n) else (\r\n  echo %AGH_GIT_ASKPASS_TOKEN%\r\n)\r\n`
     );
   } else {
     writeFileSync(
@@ -21980,7 +21981,7 @@ var ProjectService = class {
       const plainUrl = project.cloud.gitUrl;
       const auth = config ? askpassAuth(config, "clone") : null;
       try {
-        const cloned = await this.gitRun("git", ["clone", ...auth ? ["-c", "credential.helper=", ...auth.config] : [], plainUrl, target], {
+        const cloned = await this.gitRun("git", [...auth ? auth.config : [], "clone", plainUrl, target], {
           timeoutMs: 18e4,
           ...auth ? { env: auth.env } : {}
         });
@@ -21998,15 +21999,6 @@ var ProjectService = class {
         throw new Error(`LOCAL_CLONE_FAILED: \u514B\u9686\u5E73\u53F0\u4ED3\u5E93\u5931\u8D25\uFF1A${firstLine2(scrubSecrets(errorMessage(error), config))}`);
       } finally {
         auth?.cleanup();
-      }
-      if (cloned.code !== 0) {
-        try {
-          rmSync2(target, { recursive: true, force: true });
-        } catch {
-        }
-        throw new Error(
-          `LOCAL_CLONE_FAILED: \u514B\u9686\u5E73\u53F0\u4ED3\u5E93\u5931\u8D25\uFF1A${firstLine2(scrubSecrets(cloned.stderr || cloned.stdout, config))}`
-        );
       }
       const cleaned = await this.gitRun("git", ["remote", "set-url", "origin", plainUrl], {
         cwd: target,
@@ -22397,7 +22389,7 @@ var ProjectService = class {
       try {
         push = await this.gitRun(
           "git",
-          ["-c", "credential.helper=", ...auth.config, "push", binding.gitUrl, `HEAD:refs/heads/${branch}`],
+          [...auth.config, "push", binding.gitUrl, `HEAD:refs/heads/${branch}`],
           { cwd: project.localDir, timeoutMs: 18e4, env: auth.env }
         );
       } finally {
@@ -22930,10 +22922,35 @@ var MockCloud = class {
 // packages/cicd-plugin/src/runners.ts
 var import_ssh2 = __toESM(require_lib3(), 1);
 import { createHash, randomUUID as randomUUID3 } from "node:crypto";
-import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync2, rmSync as rmSync3 } from "node:fs";
+import {
+  cpSync,
+  existsSync as existsSync3,
+  lstatSync,
+  mkdtempSync,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync2,
+  rmSync as rmSync3,
+  writeFileSync as writeFileSync2
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join3 } from "node:path";
+import { basename as basename3, join as join3 } from "node:path";
 var PIPELINE_CANDIDATES2 = [".sxdevops/pipeline.yml", ".aisici.yml", ".cnb.yml"];
+// Windows 上 PATH 中的 bsdtar 会把盘符路径当远程主机；优先使用 GNU tar（与 workflow-run 的策略一致）。
+function archiveTarCommand() {
+  const candidates = [
+    process.env.AGH_TAR_BIN,
+    "D:\\opt\\Git\\usr\\bin\\tar.exe",
+    "C:\\Program Files\\Git\\usr\\bin\\tar.exe",
+    "C:\\Program Files\\Git\\mingw64\\bin\\tar.exe",
+    "D:\\opt\\Git\\mingw64\\bin\\tar.exe",
+    process.env.GIT_ROOT ? `${process.env.GIT_ROOT}\\usr\\bin\\tar.exe` : null
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (existsSync3(candidate)) return { command: candidate, prefix: ["--force-local"] };
+  }
+  if (process.platform === "win32") return { command: "tar", prefix: ["--force-local"] };
+  return { command: "tar", prefix: [] };
+}
 var RUNNER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 var HOST_PATTERN = /^[A-Za-z0-9._:-]{1,255}$/;
 var FINGERPRINT_PATTERN = /^SHA256:[A-Za-z0-9+/]{43}=?$/;
@@ -23459,6 +23476,16 @@ var RunnerManager = class {
           error: "FINGERPRINT_CHANGED: \u4E0D\u5F97\u8986\u76D6\u5DF2\u4FDD\u5B58\u7684\u4E3B\u673A\u6307\u7EB9"
         };
       }
+      if (
+        existing.jump?.fingerprint !== void 0 &&
+        (input.expectedJumpFingerprint !== void 0 || candidate.jump?.fingerprint !== existing.jump.fingerprint)
+      ) {
+        return {
+          ok: false,
+          verified: false,
+          error: "FINGERPRINT_CHANGED: \u4E0D\u5F97\u8986\u76D6\u5DF2\u4FDD\u5B58\u7684\u8DF3\u677F\u673A\u4E3B\u673A\u6307\u7EB9"
+        };
+      }
     }
     const expected = input.expectedFingerprint ?? candidate.fingerprint;
     const expectedJump = candidate.jump ? input.expectedJumpFingerprint ?? candidate.jump.fingerprint : void 0;
@@ -23573,89 +23600,77 @@ var RunnerManager = class {
     const tempDir = mkdtempSync(join3(tmpdir(), "agh-runner-src-"));
     const archiveName = `${projectName}.tgz`;
     const archivePath = join3(tempDir, archiveName);
-    if (includeUncommitted) {
-      const tar = await this.localRun(
-        "tar",
-        [
-          "-czf",
-          archiveName,
-          "--exclude=.git",
-          "--exclude=.agh",
-          "--exclude=.agh-local",
-          "--exclude=.ssh",
-          "--exclude=node_modules",
-          "--exclude=.env",
-          "--exclude=.env.*",
-          "--exclude=id_rsa",
-          "--exclude=id_rsa.pub",
-          "--exclude=id_ed25519",
-          "--exclude=id_ed25519.pub",
-          "--exclude=id_ecdsa",
-          "--exclude=id_ecdsa.pub",
-          "--exclude=id_dsa",
-          "--exclude=id_dsa.pub",
-          "--exclude=*.pem",
-          "--exclude=*.key",
-          "--exclude=*.p12",
-          "--exclude=*.pfx",
-          "--exclude=.aws",
-          "--exclude=.kube",
-          "--exclude=.docker",
-          "--exclude=.agnes",
-          "--exclude=*.kubeconfig",
-          "--exclude=kubeconfig",
-          "-C",
-          repoDir2,
-          "."
-        ],
+    // 与新版 snapshot 对齐：敏感路径一律排除，符号链接不打包。
+    const sensitivePattern =
+      /^(?:\.git|\.agh|\.agh-local|\.ssh|node_modules|\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|.*\.(?:pem|key|p12|pfx)|\.aws|\.kube|\.docker|\.agnes|kubeconfig|.*\.kubeconfig)$/i;
+    const packDir = mkdtempSync(join3(tmpdir(), "agh-runner-stage-"));
+    try {
+      if (includeUncommitted) {
+        await cpSync(repoDir2, packDir, {
+          recursive: true,
+          filter: (src) => {
+            const base = basename3(src);
+            if (base && sensitivePattern.test(base)) return false;
+            try {
+              const stat = lstatSync(src);
+              if (stat.isSymbolicLink()) return false;
+            } catch {
+              return false;
+            }
+            return true;
+          }
+        });
+      } else {
+        const tar = await this.localRun("git", ["archive", "--format=tar", "HEAD"], {
+          cwd: repoDir2,
+          timeoutMs: 6e4
+        });
+        if (tar.code !== 0) {
+          throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u63D0\u4EA4\u5931\u8D25\uFF1A${firstLine3(tar.stderr || tar.stdout)}`);
+        }
+        const tarFile = "commit.tar";
+        writeFileSync2(join3(packDir, tarFile), tar.stdout);
+        const extractCmd = archiveTarCommand();
+        const extracted = await this.localRun(
+          extractCmd.command,
+          [...extractCmd.prefix, "-xf", tarFile, "-C", "."],
+          { cwd: packDir, timeoutMs: 6e4 }
+        );
+        if (extracted.code !== 0) {
+          throw new Error(`ARCHIVE_FAILED: \u5C55\u5F00\u63D0\u4EA4\u5931\u8D25\uFF1A${firstLine3(extracted.stderr || extracted.stdout)}`);
+        }
+        rmSync3(join3(packDir, tarFile), { force: true });
+        // git archive 会保留符号链接；按敏感路径与符号链接再过滤一次。
+        const walk = (dir) => {
+          for (const entry of readdirSync3(dir, { withFileTypes: true })) {
+            const full = join3(dir, entry.name);
+            if (sensitivePattern.test(entry.name)) {
+              rmSync(full, { recursive: true, force: true });
+              continue;
+            }
+            if (entry.isSymbolicLink()) {
+              rmSync(full, { force: true });
+              continue;
+            }
+            if (entry.isDirectory()) walk(full);
+          }
+        };
+        walk(packDir);
+      }
+      const packCmd = archiveTarCommand();
+      const packed = await this.localRun(
+        packCmd.command,
+        [...packCmd.prefix, "-czf", archiveName, "-C", packDir, "."],
         { cwd: tempDir, timeoutMs: 6e4 }
       );
-      if (tar.code !== 0) {
-        rmSync3(tempDir, { recursive: true, force: true });
-        throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u5DE5\u4F5C\u533A\u5931\u8D25\uFF1A${firstLine3(tar.stderr || tar.stdout)}`);
+      if (packed.code !== 0) {
+        throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u5DE5\u4F5C\u533A\u5931\u8D25\uFF1A${firstLine3(packed.stderr || packed.stdout)}`);
       }
-    } else {
-      // 提交模式同样走工作区打包（排除敏感目录并跳过符号链接），避免 git archive 把符号链接和密钥带进归档。
-      const tar = await this.localRun(
-        "tar",
-        [
-          "-czf",
-          archiveName,
-          "--exclude=.git",
-          "--exclude=.agh",
-          "--exclude=.agh-local",
-          "--exclude=.ssh",
-          "--exclude=node_modules",
-          "--exclude=.env",
-          "--exclude=.env.*",
-          "--exclude=id_rsa",
-          "--exclude=id_rsa.pub",
-          "--exclude=id_ed25519",
-          "--exclude=id_ed25519.pub",
-          "--exclude=id_ecdsa",
-          "--exclude=id_ecdsa.pub",
-          "--exclude=id_dsa",
-          "--exclude=id_dsa.pub",
-          "--exclude=*.pem",
-          "--exclude=*.key",
-          "--exclude=*.p12",
-          "--exclude=*.pfx",
-          "--exclude=.aws",
-          "--exclude=.kube",
-          "--exclude=.docker",
-          "--exclude=.agnes",
-          "--exclude=*.kubeconfig",
-          "--exclude=kubeconfig",
-          "-C",
-          repoDir2,
-          "."
-        ],
-        { cwd: tempDir, timeoutMs: 6e4 }
-      );
-      if (tar.code !== 0) {
-        rmSync3(tempDir, { recursive: true, force: true });
-        throw new Error(`ARCHIVE_FAILED: \u6253\u5305\u5DE5\u4F5C\u533A\u5931\u8D25\uFF1A${firstLine3(tar.stderr || tar.stdout)}`);
-      }
+    } catch (error) {
+      rmSync3(tempDir, { recursive: true, force: true });
+      throw error;
+    } finally {
+      rmSync3(packDir, { recursive: true, force: true });
     }
     return { archivePath };
   }
@@ -24155,7 +24170,7 @@ function normalizeLocal(value) {
 var APPROVAL = {
   "cicd.project.create": "always",
   "cicd.project.update": "never",
-  "cicd.project.init.local": "never",
+  "cicd.project.init.local": "always",
   "cicd.project.delete": "always",
   "cicd.run.start": "always",
   "cicd.run.stop": "always",

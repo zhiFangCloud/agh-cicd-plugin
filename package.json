@@ -556,10 +556,10 @@
                 "additionalProperties": true
               },
               "effectPolicy": {
-                "isDestructive": false,
+                "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
