@@ -1,10 +1,30 @@
 import { spawn } from 'node:child_process'
 import { copyFile, cp, lstat, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { dockerIgnoreRules } from './dockerignore.mjs'
 import { imageStorageHost } from './workflow-validation.mjs'
+
+// Windows: PATH 常把 C:\Windows\System32\tar.exe（bsdtar）排在 GNU tar 之前，且 EXEC 方式不经过
+// shell 时 TAR_OPTIONS 不生效。显式优先用 GNU tar 绝对路径并加 --force-local，避免 bsdtar
+// 退出码 5 / GNU tar 把盘符路径当远程主机的两类失败。
+function localTarCommand() {
+  const candidates = [
+    process.env.AGH_TAR_BIN,
+    'D:\\opt\\Git\\usr\\bin\\tar.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\tar.exe',
+    'C:\\Program Files\\Git\\mingw64\\bin\\tar.exe',
+    'D:\\opt\\Git\\mingw64\\bin\\tar.exe',
+    process.env.GIT_ROOT ? `${process.env.GIT_ROOT}\\usr\\bin\\tar.exe` : null,
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return { command: candidate, prefix: ['--force-local'] }
+  }
+  if (process.platform === 'win32') return { command: 'tar', prefix: ['--force-local'] }
+  return { command: 'tar', prefix: [] }
+}
 
 const buildTimeout = 20 * 60_000
 const outputLimit = 9000
@@ -389,8 +409,9 @@ export async function executeWorkflow(plan, runId, signal, record, previous, io 
     } else {
       const dir = await directory(builder)
       const archive = join(temporary, 'source.tgz')
+      const tar = localTarCommand()
       await checked(
-        runLocal('tar', ['-czf', 'source.tgz', '-C', staged, '.'], { cwd: temporary }),
+        runLocal(tar.command, [...tar.prefix, '-czf', 'source.tgz', '-C', staged, '.'], { cwd: temporary }),
         '打包源码',
       )
       await transfer(await session(builder), 'upload', archive, `${dir}/source.tgz`, signal)
