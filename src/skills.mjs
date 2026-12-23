@@ -3,7 +3,7 @@ const skills = [
     name: 'cicd-workflow-status',
     description: '查询 CI/CD 工作流、配置、运行状态、平台配额与诊断信息。',
     body: [
-      'CI/CD 当前使用「工作流」模型；旧版项目相关工具已下线，不要查找旧版项目，也不要向用户描述旧版项目列表。',
+      'CI/CD 使用「工作流」模型；查询已保存配置与工作流请使用相应工具，找不到时如实说明。',
       '查询已保存工作流及最近运行用 cicd_workflow_list；查询项目、构建、镜像存储、部署环境配置及当前 revision、SSH Runner 与平台连接状态用 cicd_workflow_config_list。',
       '查询 DevOps 平台配额用 cicd_workflow_quota；检查本机 Docker 用 cicd_workflow_docker；保存或运行前检查代码来源与 Dockerfile、构建目录用 cicd_workflow_preflight。',
       '查看运行状态、阶段与日志用 cicd_workflow_logs，并沿用返回的同一个 runId。',
