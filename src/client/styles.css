@@ -547,6 +547,19 @@
     max-block-size: calc(var(--s48) * 6);
     overflow: auto;
   }
+  .cicd-workflow-container-logs {
+    margin: var(--s12) 0 0;
+    padding: var(--s12);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-code);
+    font-family: var(--font-mono);
+    color: var(--agnes-text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-block-size: calc(var(--s48) * 8);
+    overflow: auto;
+  }
+
 
   :is(.cicd-workflow, .cicd-workflow-form) :is(input, .ant-select) {
     width: 100%;

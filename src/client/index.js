@@ -65,6 +65,8 @@ const stagesState = {
   unknown: '待核对',
 }
 const runModeLabel = { build: '只构建镜像', deploy: '部署已有镜像' }
+const deploymentStateLabel = { running: '运行中', stopped: '已停止', missing: '容器缺失' }
+const deploymentStateTone = { running: 'info', stopped: 'warn', missing: 'bad' }
 const absolutePath = (path) => /^(?:[a-z]:[\\/]|[\\/])/iu.test(path)
 
 function panel(title, body, action, icon) {
@@ -793,7 +795,7 @@ function EnvironmentForm({
   )
 }
 
-function RunResult({ run, missing, selected, requestState, retry, stop, busy }) {
+function RunResult({ run, missing, selected, requestState, retry, stop, busy, deployment }) {
   const [logStage, setLogStage] = useState(null)
   const logId = useId()
   return h(
@@ -821,6 +823,12 @@ function RunResult({ run, missing, selected, requestState, retry, stop, busy }) 
             ),
             run.error && h('p', { role: 'alert', className: 'cicd-workflow-error' }, run.error),
             run.recovery && h('p', { className: muted }, run.recovery),
+            deployment &&
+              h(
+                'p',
+                { className: muted, role: 'status' },
+                `当前部署状态：${deploymentStateLabel[deployment.state] ?? deployment.state}${deployment.url ? ` · ${deployment.url}` : ''}`,
+              ),
             run.url &&
               h(
                 'div',
@@ -915,6 +923,9 @@ function WorkflowPage({ services, binding, Legacy }) {
   const checkedMachine = useRef(null)
   const [runDetail, setRunDetail] = useState(null)
   const [requestState, setRequestState] = useState('running')
+  const [containerLogs, setContainerLogs] = useState(null)
+  const [logTail, setLogTail] = useState(200)
+  const [logRefresh, setLogRefresh] = useState(0)
   const [pending, setPending] = useState(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem(pendingKey) ?? 'null')
@@ -968,7 +979,7 @@ function WorkflowPage({ services, binding, Legacy }) {
         if (!current) return
         if (activeId === selectedRunId) setRunDetail({ id: activeId, run: result.run })
         if (result.run?.state === 'running') timer = setTimeout(tick, 1500)
-        else
+        else {
           setSnapshot(
             (previous) =>
               previous && {
@@ -978,6 +989,8 @@ function WorkflowPage({ services, binding, Legacy }) {
                 ),
               },
           )
+          setRefresh((value) => value + 1)
+        }
       } catch (failure) {
         if (current) setError(failure.message)
       }
@@ -1066,6 +1079,78 @@ function WorkflowPage({ services, binding, Legacy }) {
       clearTimeout(timer)
     }
   }, [pending, pendingKey, services])
+
+  useEffect(() => {
+    if (dialog?.kind !== 'containerLogs') return
+    let current = true
+    setContainerLogs({ loading: true, logs: '', error: '' })
+    services
+      .query(service('logs'), { environmentId: dialog.deployment.environmentId, tail: logTail })
+      .then((result) => {
+        if (!current) return
+        setContainerLogs({
+          loading: false,
+          logs: result?.logs ?? '',
+          error: result?.ok === false ? result?.error ?? '读取容器日志失败' : '',
+        })
+      })
+      .catch((failure) => {
+        if (current) setContainerLogs({ loading: false, logs: '', error: failure.message })
+      })
+    return () => {
+      current = false
+    }
+  }, [dialog, logTail, logRefresh, services])
+
+  function updateDeployment(deployment) {
+    if (!deployment?.environmentId) return
+    setSnapshot((previous) => {
+      if (!previous) return previous
+      const list = previous.deployments ?? []
+      const exists = list.some((row) => row.environmentId === deployment.environmentId)
+      return {
+        ...previous,
+        deployments: exists
+          ? list.map((row) => (row.environmentId === deployment.environmentId ? deployment : row))
+          : [...list, deployment],
+      }
+    })
+  }
+
+  function startService(deployment) {
+    if (busy) return
+    void act(async () => {
+      const operationId = crypto.randomUUID()
+      const receipt = await effectWithApproval(() =>
+        services.effect(service('start'), { environmentId: deployment.environmentId }, { operationId }),
+      )
+      if (!live.current) return
+      if (approvalPending(receipt)) throw new Error('等待「操作审批」中允许后重试。')
+      const output = fromReceipt(receipt)
+      updateDeployment(output.deployment)
+      setNotice(
+        output.warning
+          ? `服务「${output.deployment?.environmentName ?? deployment.environmentName}」已启动：${output.warning}`
+          : `服务「${output.deployment?.environmentName ?? deployment.environmentName}」已启动`,
+      )
+    })
+  }
+
+  function stopService(deployment) {
+    if (busy) return
+    void act(async () => {
+      const operationId = crypto.randomUUID()
+      const receipt = await effectWithApproval(() =>
+        services.effect(service('stop'), { environmentId: deployment.environmentId }, { operationId }),
+      )
+      if (!live.current) return
+      if (approvalPending(receipt)) throw new Error('等待「操作审批」中允许后重试。')
+      const output = fromReceipt(receipt)
+      updateDeployment(output.deployment)
+      setDialog(null)
+      setNotice(`服务「${output.deployment?.environmentName ?? deployment.environmentName}」已关闭（容器与镜像保留，可随时重新启动）`)
+    })
+  }
 
   async function act(work) {
     if (locked.current) return
@@ -1238,6 +1323,7 @@ function WorkflowPage({ services, binding, Legacy }) {
     )
 
   const { settings, runners } = snapshot
+  const deployments = snapshot.deployments ?? []
   const { workspaces, environments, workflows, revision } = settings
   const names = connectionNames(runners)
   const hosts = new Map([['local', '127.0.0.1'], ...runners.map(({ id, host }) => [id, host])])
@@ -1564,7 +1650,6 @@ function WorkflowPage({ services, binding, Legacy }) {
         }),
         'history',
       ),
-      h(Legacy, { view: 'runs' }),
     )
   const configPage =
     tab === 'config' &&
@@ -1719,8 +1804,75 @@ function WorkflowPage({ services, binding, Legacy }) {
     )
   }
 
-  const workflowPage = tab === 'workflows' && (
-    workflows.length
+  function refreshDeployments() {
+    if (busy) return
+    void act(async () => {
+      const result = await services.query(service('deployments'), { refresh: true })
+      if (!live.current) return
+      setSnapshot((previous) => previous && { ...previous, deployments: result?.deployments ?? [] })
+      setNotice('已刷新已部署服务')
+    })
+  }
+
+  const servicesPage =
+    tab === 'services' &&
+    h(
+      'div',
+      { className: 'cicd-workflow-content' },
+      panel(
+        '已部署服务',
+        deployments.length
+          ? recordList(deployments, (row) =>
+              recordRow(
+                row.environmentId,
+                row.environmentName,
+                [
+                  row.workflowName,
+                  row.url || row.host,
+                  `容器 ${row.container}`,
+                  row.deployedAt && `部署于 ${new Date(row.deployedAt).toLocaleString()}`,
+                  row.stoppedAt && `停止于 ${new Date(row.stoppedAt).toLocaleString()}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+                h(
+                  'div',
+                  { className: actions },
+                  button('查看日志', () => {
+                    setContainerLogs(null)
+                    setLogTail(200)
+                    setDialog({ kind: 'containerLogs', deployment: row })
+                  }, busy, 'ghost'),
+                  row.state === 'running'
+                    ? button('关闭服务', () => {
+                        resetFeedback()
+                        setDialog({ kind: 'stopService', deployment: row })
+                      }, busy, 'ghost')
+                    : row.state === 'stopped'
+                      ? button('启动服务', () => startService(row), busy)
+                      : null,
+                ),
+                h(Tag, { tone: deploymentStateTone[row.state] ?? 'warn' }, deploymentStateLabel[row.state] ?? row.state),
+              ),
+            )
+          : empty(
+              'monitor',
+              '没有已部署的服务',
+              '运行工作流完成部署后，会在这里显示，并可启动、关闭或查看容器日志。',
+            ),
+        h(IconButton, {
+          name: 'refresh-cw',
+          label: '刷新已部署服务',
+          appearance: 'ghost',
+          onClick: refreshDeployments,
+        }),
+        'monitor',
+      ),
+    )
+
+  const workflowPage =
+    tab === 'workflows' &&
+    (workflows.length
       ? h(
           'section',
           { className: 'cicd-workflow-browser', 'aria-label': '工作流管理' },
@@ -1890,6 +2042,42 @@ function WorkflowPage({ services, binding, Legacy }) {
           ),
         )
       break
+    case 'containerLogs':
+      dialogTitle = `容器日志 · ${dialog.deployment.environmentName}`
+      dialogBody = h(
+        'div',
+        { className: 'cicd-workflow-content' },
+        h(
+          'div',
+          { className: actions },
+          selectField(
+            '日志行数',
+            String(logTail),
+            options([['200', '最近 200 行'], ['500', '最近 500 行'], ['1000', '最近 1000 行']]),
+            (value) => {
+              setContainerLogs(null)
+              setLogTail(Number(value))
+            },
+            {},
+          ),
+          button('刷新', () => setLogRefresh((value) => value + 1), !!containerLogs?.loading, 'ghost'),
+        ),
+        h(
+          'p',
+          { className: muted },
+          `容器 ${dialog.deployment.container} · ${deploymentStateLabel[dialog.deployment.state] ?? dialog.deployment.state}`,
+        ),
+        containerLogs?.loading
+          ? h('p', { role: 'status' }, '正在读取容器日志…')
+          : containerLogs?.error
+            ? h('p', { role: 'alert', className: 'cicd-workflow-error' }, containerLogs.error)
+            : h(
+                'pre',
+                { className: 'cicd-workflow-container-logs', tabIndex: 0, 'aria-label': '容器日志', role: 'log' },
+                containerLogs?.logs || '暂无日志输出',
+              ),
+      )
+      break
     case 'runs':
       dialogTitle = `运行详情 · ${workflowNames.get(dialog.id) ?? '工作流'}`
       dialogBody = h(RunResult, {
@@ -1898,6 +2086,10 @@ function WorkflowPage({ services, binding, Legacy }) {
         missing: !!runDetail && runDetail.id === selectedRunId && !runDetail.run,
         selected: !!selectedRunId,
         requestState: !dialog.runId && pendingWorkflow === dialog.id ? requestState : undefined,
+        deployment:
+          runDetail?.id === selectedRunId && runDetail?.run?.environmentId
+            ? deployments.find((row) => row.environmentId === runDetail.run.environmentId)
+            : undefined,
         retry: () => setPending({ ...pending }),
         stop: (runId) => void act(() => persist('cancel', { runId }, '已请求停止')),
         busy,
@@ -1936,6 +2128,7 @@ function WorkflowPage({ services, binding, Legacy }) {
       onChange: chooseTab,
       items: [
         { key: 'workflows', label: '工作流管理', children: workflowPage, destroyOnHidden: true },
+        { key: 'services', label: '我的服务', children: servicesPage, destroyOnHidden: true },
         { key: 'runs', label: '运行记录', children: runsPage, destroyOnHidden: true },
         { key: 'config', label: '配置环境管理', children: configPage, destroyOnHidden: true },
         {
@@ -1949,10 +2142,10 @@ function WorkflowPage({ services, binding, Legacy }) {
       Dialog,
       {
         title: dialogTitle,
-        open: !!dialog && dialog.kind !== 'remove',
+        open: !!dialog && dialog.kind !== 'remove' && dialog.kind !== 'stopService',
         className: 'cicd-workflow-dialog',
-        width: dialog?.kind === 'runs' || dialog?.kind === 'runner' ? 720 : 640,
-        size: dialog?.kind === 'runs' || dialog?.kind === 'runner' ? 'lg' : 'md',
+        width: dialog?.kind === 'runs' || dialog?.kind === 'runner' || dialog?.kind === 'containerLogs' ? 720 : 640,
+        size: dialog?.kind === 'runs' || dialog?.kind === 'runner' || dialog?.kind === 'containerLogs' ? 'lg' : 'md',
         footer: null,
         onCancel: closeDialog,
         closable: !busy,
@@ -1998,6 +2191,33 @@ function WorkflowPage({ services, binding, Legacy }) {
             ),
           dialog.target.references?.length === 0 &&
             h('p', null, '此操作仅删除本地记录。已部署的容器会继续运行。'),
+        ),
+      ),
+    dialog?.kind === 'stopService' &&
+      h(
+        ConfirmDialog,
+        {
+          open: true,
+          title: '关闭服务',
+          destructive: true,
+          confirmOnEnter: false,
+          busy,
+          confirmLabel: '关闭服务',
+          cancelLabel: '取消',
+          onCancel: closeDialog,
+          onConfirm: () => stopService(dialog.deployment),
+        },
+        h(
+          'div',
+          { className: 'cicd-workflow-content' },
+          feedback,
+          h('p', null, `环境「${dialog.deployment.environmentName}」· 工作流「${dialog.deployment.workflowName}」`),
+          dialog.deployment.url && h('p', null, dialog.deployment.url),
+          h(
+            'p',
+            null,
+            `将停止容器 ${dialog.deployment.container}（docker stop）。容器与镜像会保留，之后可在「已部署服务」中重新启动服务。`,
+          ),
         ),
       ),
   )

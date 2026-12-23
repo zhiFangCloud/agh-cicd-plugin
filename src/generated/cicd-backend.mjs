@@ -24168,12 +24168,6 @@ function normalizeLocal(value) {
 
 // packages/cicd-plugin/src/index.ts
 var APPROVAL = {
-  "cicd.project.create": "always",
-  "cicd.project.update": "never",
-  "cicd.project.init.local": "always",
-  "cicd.project.delete": "always",
-  "cicd.run.start": "always",
-  "cicd.run.stop": "always",
   "cicd.config.save": "always",
   "cicd.local.save": "always",
   "cicd.runner.save": "always",
@@ -24204,6 +24198,26 @@ function withCode(error) {
     writable: true
   });
   return tagged;
+}
+function createLegacyService(store) {
+  const useMock = process.env.CICD_DEMO_MOCK === "1";
+  const cloud = useMock ? new MockCloud() : new HttpCloud(() => store.readConfig(), {
+    operator: () => process.env.CICD_OPERATOR
+  });
+  const local = new LocalCloud({
+    getSettings: () => store.readConfig()?.local ?? DEFAULT_LOCAL
+  });
+  return new ProjectService({
+    store,
+    cloud: () => cloud,
+    local: () => local,
+    runners: () => new RunnerManager({ store })
+  });
+}
+/** Read-only legacy service access for plugin tools (config status / quota). Never exposes credentials. */
+function legacyServiceFor(context) {
+  if (!context.store) throw new Error("E_STORE: \u63D2\u4EF6\u5B58\u50A8\u4E0D\u53EF\u7528");
+  return createLegacyService(new Store(context.store));
 }
 var main = defineAgnesPlugin({
   apply(ctx) {
@@ -24390,154 +24404,10 @@ var main = defineAgnesPlugin({
         )
       }))
     });
-    register({
-      name: "cicd.project.list",
-      kind: "query",
-      inputSchema: emptyInput,
-      handler: async (_input, context) => ({ projects: serviceFor(context).listProjects() })
-    });
-    register({
-      name: "cicd.project.create",
-      kind: "effect",
-      inputSchema: {
-        type: "object",
-        properties: {
-          name: { type: "string", minLength: 2, maxLength: 63 },
-          description: { type: "string", maxLength: 500 }
-        },
-        required: ["name"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => effectOutcome(async () => ({
-        project: await serviceFor(context).createProject(
-          input
-        )
-      }))
-    });
-    register({
-      name: "cicd.project.update",
-      kind: "effect",
-      inputSchema: {
-        type: "object",
-        properties: {
-          projectId: { type: "string", minLength: 1 },
-          description: { type: "string", maxLength: 500 },
-          defaultRunnerId: { type: "string" }
-        },
-        required: ["projectId"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => effectOutcome(() => ({
-        project: serviceFor(context).updateProject(
-          input
-        )
-      }))
-    });
-    register({
-      name: "cicd.project.init.local",
-      kind: "effect",
-      inputSchema: {
-        type: "object",
-        properties: { projectId: { type: "string", minLength: 1 } },
-        required: ["projectId"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => effectOutcome(async () => ({
-        project: await serviceFor(context).initLocalProject(
-          input
-        )
-      }))
-    });
-    register({
-      name: "cicd.project.delete",
-      kind: "effect",
-      inputSchema: {
-        type: "object",
-        properties: {
-          projectId: { type: "string", minLength: 1 },
-          confirmName: { type: "string", minLength: 1 },
-          keepCloudRepo: { type: "boolean" }
-        },
-        required: ["projectId", "confirmName"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => effectOutcome(
-        () => serviceFor(context).deleteProject(
-          input
-        )
-      )
-    });
-    register({
-      name: "cicd.run.start",
-      kind: "effect",
-      inputSchema: {
-        type: "object",
-        properties: {
-          projectId: { type: "string", minLength: 1 },
-          platform: { type: "string", enum: ["local", "runner", "cloud"] },
-          runnerId: { type: "string" },
-          replicas: { type: "integer", minimum: 1, maximum: 5 },
-          includeUncommitted: { type: "boolean" },
-          trigger: { type: "string", enum: ["page", "agent", "unknown"] }
-        },
-        required: ["projectId", "platform"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => effectOutcome(
-        () => serviceFor(context).startRun(
-          input
-        )
-      )
-    });
-    register({
-      name: "cicd.run.status",
-      kind: "query",
-      inputSchema: {
-        type: "object",
-        properties: { runId: { type: "string", minLength: 1 } },
-        required: ["runId"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => serviceFor(context).runStatus(
-        input
-      )
-    });
-    register({
-      name: "cicd.run.logs",
-      kind: "query",
-      inputSchema: {
-        type: "object",
-        properties: {
-          runId: { type: "string", minLength: 1 },
-          cursor: { type: "string", maxLength: 256 },
-          limit: { type: "integer", minimum: 1, maximum: 1e3 }
-        },
-        required: ["runId"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => serviceFor(context).runLogs(
-        input
-      )
-    });
-    register({
-      name: "cicd.run.stop",
-      kind: "effect",
-      inputSchema: {
-        type: "object",
-        properties: { runId: { type: "string", minLength: 1 } },
-        required: ["runId"],
-        additionalProperties: false
-      },
-      handler: async (input, context) => effectOutcome(
-        () => serviceFor(context).stopRun(
-          input
-        )
-      )
-    });
     ctx.tools.register(
       defineTool({
         name: "cicd_runner_list",
-        description: 'List the configured SSH runners with their runnerId, name, host and whether the host fingerprint (and jump-host fingerprint) is confirmed. Use a runnerId or runner name from this list for cicd_project_run(platform="runner") instead of guessing. / \u5217\u51FA\u5DF2\u914D\u7F6E\u7684 SSH Runner\uFF08runnerId\u3001\u540D\u79F0\u3001\u4E3B\u673A\u3001\u6307\u7EB9\u786E\u8BA4\u72B6\u6001\uFF09\u3002cicd_project_run \u4F7F\u7528 runner \u5E73\u53F0\u65F6\u8BF7\u7528\u672C\u5217\u8868\u8FD4\u56DE\u7684 runnerId \u6216\u540D\u79F0\uFF0C\u4E0D\u8981\u731C\u6D4B\u3002',
+        description: 'List the configured SSH runners with their runnerId, name, host and whether the host fingerprint (and jump-host fingerprint) is confirmed. Runners are configured on the CI/CD page and referenced by workflow build, image storage and deployment configurations. / \u5217\u51FA\u5DF2\u914D\u7F6E\u7684 SSH Runner\uFF08runnerId\u3001\u540D\u79F0\u3001\u4E3B\u673A\u3001\u6307\u7EB9\u786E\u8BA4\u72B6\u6001\uFF09\u3002Runner \u5728 CI/CD \u9875\u9762\u914D\u7F6E\uFF0C\u7531\u5DE5\u4F5C\u6D41\u7684\u6784\u5EFA\u3001\u955C\u50CF\u5B58\u50A8\u4E0E\u90E8\u7F72\u914D\u7F6E\u5F15\u7528\u3002',
         parameters: Type.Object({}, { additionalProperties: false }),
         meta: {
           isReadOnly: true,
@@ -24554,238 +24424,6 @@ var main = defineAgnesPlugin({
             return {
               content: [{ type: "text", text: summarizeRunnerList(runners) }],
               structured: { runners }
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_project_list",
-        description: "Legacy CI/CD project registry only. For a saved name in CI/CD Workflow management, use cicd_workflow_list or cicd_workflow_run. / 仅查询旧版项目。用户说“跑某个名称”时，优先按已保存工作流使用 cicd_workflow_run。 List projects with their three build-and-deploy platforms (local / runner / cloud), readiness, targets and latest run per platform. Use projectId from this list for cicd_project_run. Deleting a project is page-only (type the project name to confirm on the page). / \u5217\u51FA\u9879\u76EE\u53CA\u5176\u672C\u5730 / Runner / DevOps \u5E73\u53F0\u4E09\u79CD\u6784\u5EFA\u90E8\u7F72\u65B9\u5F0F\u7684\u53EF\u7528\u72B6\u6001\u3001\u76EE\u6807\u4E0E\u5404\u81EA\u6700\u8FD1\u4E00\u6B21\u8FD0\u884C\u3002cicd_project_run \u7684 projectId \u4ECE\u672C\u5217\u8868\u83B7\u53D6\uFF1B\u5220\u9664\u9879\u76EE\u53EA\u80FD\u5728\u9875\u9762\u64CD\u4F5C\uFF08\u8F93\u5165\u9879\u76EE\u540D\u786E\u8BA4\uFF09\u3002",
-        parameters: Type.Object({}, { additionalProperties: false }),
-        meta: {
-          isReadOnly: true,
-          isDestructive: false,
-          isConcurrencySafe: true,
-          isOpenWorld: false,
-          replay: "safe",
-          requiresApproval: "never"
-        },
-        async execute(_input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const projects = toolService(context).listProjects();
-            return {
-              content: [{ type: "text", text: summarizeProjectList(projects) }],
-              structured: { projects }
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_run_status",
-        description: "Read one build-and-deploy run by runId: state, stages, image tag, deployment state, endpoint and error. To wait for completion use cicd_run_wait. / \u6309 runId \u67E5\u8BE2\u4E00\u6B21\u6784\u5EFA\u5E76\u90E8\u7F72\u8FD0\u884C\u7684\u72B6\u6001\u3001\u9636\u6BB5\u3001\u955C\u50CF\u3001\u90E8\u7F72\u72B6\u6001\u3001\u8BBF\u95EE\u5730\u5740\u4E0E\u9519\u8BEF\uFF1B\u8981\u7B49\u7ED3\u679C\u8BF7\u7528 cicd_run_wait\u3002",
-        parameters: Type.Object(
-          { runId: Type.String({ minLength: 1 }) },
-          { additionalProperties: false }
-        ),
-        meta: {
-          isReadOnly: true,
-          isDestructive: false,
-          isConcurrencySafe: true,
-          isOpenWorld: false,
-          replay: "safe",
-          requiresApproval: "never"
-        },
-        async execute(input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const result = toolService(context).runStatus(input);
-            return {
-              content: [{ type: "text", text: summarizeRunStatus(result.run) }],
-              structured: result
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_run_wait",
-        description: "Wait for one build-and-deploy run to reach a terminal state (succeeded / failed / cancelled), polling until the wait budget (default 60s, max 90s) runs out. If settled=false the run is still going: call again instead of telling the user it is still building. / \u7B49\u5F85\u4E00\u6B21\u6784\u5EFA\u5E76\u90E8\u7F72\u8FD0\u884C\u5230\u7EC8\u6001\uFF08succeeded / failed / cancelled\uFF09\uFF0C\u5355\u6B21\u6700\u591A 90 \u79D2\uFF1Bsettled=false \u8868\u793A\u4ECD\u5728\u8FD0\u884C\uFF0C\u8BF7\u518D\u6B21\u8C03\u7528\u800C\u4E0D\u662F\u56DE\u590D\u300C\u8FD8\u5728\u8DD1\u300D\u3002",
-        parameters: Type.Object(
-          {
-            runId: Type.String({ minLength: 1 }),
-            waitSeconds: Type.Optional(Type.Integer({ minimum: 5, maximum: 90 }))
-          },
-          { additionalProperties: false }
-        ),
-        meta: {
-          isReadOnly: true,
-          isDestructive: false,
-          isConcurrencySafe: true,
-          isOpenWorld: false,
-          replay: "safe",
-          requiresApproval: "never"
-        },
-        async execute(input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const result = await waitForRun(toolService(context), input, context.signal);
-            return {
-              content: [{ type: "text", text: summarizeWaitedRun(result) }],
-              structured: result
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_run_logs",
-        description: "Read a page of logs for a build-and-deploy run. Use nextCursor to continue. / \u5206\u9875\u8BFB\u53D6\u4E00\u6B21\u6784\u5EFA\u5E76\u90E8\u7F72\u8FD0\u884C\u7684\u65E5\u5FD7\uFF0C\u7528 nextCursor \u7EE7\u7EED\u3002",
-        parameters: Type.Object(
-          {
-            runId: Type.String({ minLength: 1 }),
-            cursor: Type.Optional(Type.String({ maxLength: 256 })),
-            limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1e3 }))
-          },
-          { additionalProperties: false }
-        ),
-        meta: {
-          isReadOnly: true,
-          isDestructive: false,
-          isConcurrencySafe: true,
-          isOpenWorld: false,
-          replay: "safe",
-          requiresApproval: "never"
-        },
-        async execute(input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const page = toolService(context).runLogs(input);
-            return {
-              content: [{ type: "text", text: page.lines.join("\n") || "\uFF08\u6682\u65E0\u65E5\u5FD7\uFF09" }],
-              structured: page
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_project_create",
-        description: "Create a project: initializes a local git working copy in the configured workspace and registers the project. The same project can then build and deploy on local, an SSH runner, or the DevOps platform (the platform repo is created automatically on first cloud run). / \u65B0\u5EFA\u9879\u76EE\uFF1A\u5728\u5DF2\u914D\u7F6E\u7684\u5DE5\u4F5C\u533A\u521D\u59CB\u5316\u672C\u5730 git \u4ED3\u5E93\u5E76\u767B\u8BB0\u9879\u76EE\u3002\u4E4B\u540E\u540C\u4E00\u9879\u76EE\u53EF\u5728\u672C\u5730\u3001SSH Runner\u3001DevOps \u5E73\u53F0\u4E09\u79CD\u65B9\u5F0F\u6784\u5EFA\u5E76\u90E8\u7F72\uFF08\u9996\u6B21 DevOps \u5E73\u53F0\u8FD0\u884C\u4F1A\u81EA\u52A8\u521B\u5EFA\u540C\u540D\u5E73\u53F0\u4ED3\u5E93\uFF09\u3002",
-        parameters: Type.Object(
-          {
-            name: Type.String({ minLength: 2, maxLength: 63 }),
-            description: Type.Optional(Type.String({ maxLength: 500 }))
-          },
-          { additionalProperties: false }
-        ),
-        meta: {
-          isReadOnly: false,
-          isDestructive: true,
-          isConcurrencySafe: false,
-          isOpenWorld: true,
-          replay: "never",
-          requiresApproval: "always"
-        },
-        async execute(input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const project = await toolService(context).createProject(input);
-            return {
-              content: [{ type: "text", text: summarizeProjectCreated(project) }],
-              structured: { project }
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_project_run",
-        description: 'Run a legacy CI/CD project by its projectId. For a named saved workflow, use cicd_workflow_run instead. / 仅运行旧版项目。运行已保存的新版工作流请用 cicd_workflow_run。 Run one combined "build and deploy" action for a project on the chosen platform: local (local Docker), runner (SSH runner, scripts from the project pipeline file), or cloud (auto-push current local HEAD to the same-name DevOps repo, then platform build and deploy). Building and deploying are one whole \u2014 there is no separate build or deploy tool. platform is required (no default platform); for runner pass runnerId or runner name from cicd_runner_list (or rely on the project saved Runner), for cloud replicas defaults to 1. Each call asks the user for approval. / \u5BF9\u9879\u76EE\u6267\u884C\u4E00\u6B21\u300C\u6784\u5EFA\u5E76\u90E8\u7F72\u300D\u6574\u4F53\u52A8\u4F5C\uFF1Alocal=\u672C\u5730 Docker\uFF1Brunner=SSH Runner\uFF08\u811A\u672C\u6765\u81EA\u9879\u76EE\u6D41\u6C34\u7EBF\u6587\u4EF6\uFF09\uFF1Bcloud=\u81EA\u52A8\u628A\u672C\u5730 HEAD \u63A8\u9001\u5230\u540C\u540D DevOps \u5E73\u53F0\u4ED3\u5E93\u540E\u6784\u5EFA\u5E76\u90E8\u7F72\u3002\u6784\u5EFA\u4E0E\u90E8\u7F72\u4E0D\u62C6\u5206\u3002platform \u5FC5\u586B\uFF08\u4E0D\u8BBE\u9ED8\u8BA4\u5E73\u53F0\uFF09\uFF1Brunner \u53EF\u4F20 cicd_runner_list \u7684 runnerId \u6216\u540D\u79F0\uFF08\u6216\u9879\u76EE\u5DF2\u9009 Runner\uFF09\uFF1Bcloud \u7684 replicas \u9ED8\u8BA4 1\u3002\u6BCF\u6B21\u8C03\u7528\u90FD\u4F1A\u5148\u8BF7\u7528\u6237\u5BA1\u6279\u3002',
-        parameters: Type.Object(
-          {
-            projectId: Type.String({ minLength: 1 }),
-            platform: Type.Union([Type.Literal("local"), Type.Literal("runner"), Type.Literal("cloud")]),
-            runnerId: Type.Optional(Type.String({ minLength: 1 })),
-            replicas: Type.Optional(Type.Integer({ minimum: 1, maximum: 5 })),
-            includeUncommitted: Type.Optional(Type.Boolean())
-          },
-          { additionalProperties: false }
-        ),
-        meta: {
-          isReadOnly: false,
-          isDestructive: true,
-          isConcurrencySafe: false,
-          isOpenWorld: true,
-          replay: "never",
-          requiresApproval: "always",
-          outward: true
-        },
-        async execute(input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const result = await toolService(context).startRun({
-              projectId: input.projectId,
-              platform: input.platform,
-              trigger: "agent",
-              ...input.runnerId ? { runnerId: input.runnerId } : {},
-              ...input.replicas !== void 0 ? { replicas: input.replicas } : {},
-              ...input.includeUncommitted !== void 0 ? { includeUncommitted: input.includeUncommitted } : {}
-            });
-            return {
-              content: [{ type: "text", text: summarizeRunStarted(result) }],
-              structured: result
-            };
-          } catch (error) {
-            return toolFailure(error);
-          }
-        }
-      })
-    );
-    ctx.tools.register(
-      defineTool({
-        name: "cicd_run_stop",
-        description: "Cancel an in-flight build-and-deploy run or stop its running deployment. Each call asks for approval; after it returns stopping=true call cicd_run_wait or cicd_run_status until the run settles. / \u53D6\u6D88\u6B63\u5728\u8FD0\u884C\u7684\u6784\u5EFA\u5E76\u90E8\u7F72\u4EFB\u52A1\uFF0C\u6216\u505C\u6B62\u5DF2\u8FD0\u884C\u7684\u90E8\u7F72\u5BB9\u5668\u3002\u6BCF\u6B21\u8C03\u7528\u90FD\u4F1A\u5148\u8BF7\u7528\u6237\u5BA1\u6279\uFF1B\u8FD4\u56DE stopping=true \u65F6\u8BF7\u7528 cicd_run_wait / cicd_run_status \u786E\u8BA4\u7EC8\u6001\u3002",
-        parameters: Type.Object(
-          { runId: Type.String({ minLength: 1 }) },
-          { additionalProperties: false }
-        ),
-        meta: {
-          isReadOnly: false,
-          isDestructive: true,
-          isConcurrencySafe: false,
-          isOpenWorld: true,
-          replay: "never",
-          requiresApproval: "always",
-          outward: true
-        },
-        async execute(input, context) {
-          context.signal.throwIfAborted();
-          try {
-            const result = await toolService(context).stopRun(input);
-            return {
-              content: [{ type: "text", text: summarizeRunStopped(result) }],
-              structured: result
             };
           } catch (error) {
             return toolFailure(error);
@@ -24813,10 +24451,10 @@ var PLATFORM_LABELS = {
 };
 function summarizeRunnerList(runners) {
   if (runners.length === 0) {
-    return "\u5F53\u524D\u6CA1\u6709\u914D\u7F6E SSH Runner\u3002\u8BF7\u5148\u5728 CI/CD \u9875\u9762 \u2192 Runner \u6DFB\u52A0\u5E76\u786E\u8BA4\u4E3B\u673A\u6307\u7EB9\u3002";
+    return "\u5F53\u524D\u6CA1\u6709\u914D\u7F6E SSH Runner\u3002\u8BF7\u5728 CI/CD \u9875\u9762\u300C\u914D\u7F6E\u73AF\u5883\u7BA1\u7406 \u2192 \u673A\u5668\u7BA1\u7406\u300D\u6DFB\u52A0\u5E76\u786E\u8BA4\u4E3B\u673A\u6307\u7EB9\u3002";
   }
   const lines = [
-    `\u5DF2\u914D\u7F6E ${runners.length} \u4E2A SSH Runner\uFF08cicd_project_run \u4F7F\u7528 platform="runner" \u65F6\u53EF\u4F20 runnerId \u6216\u540D\u79F0\uFF09\uFF1A`
+    `\u5DF2\u914D\u7F6E ${runners.length} \u4E2A SSH Runner\uFF08\u4F9B\u5DE5\u4F5C\u6D41\u914D\u7F6E\u5F15\u7528\uFF09\uFF1A`
   ];
   for (const runner of runners) {
     const verified = runner.fingerprint ? "\u4E3B\u673A\u6307\u7EB9\u5DF2\u786E\u8BA4" : "\u4E3B\u673A\u6307\u7EB9\u672A\u786E\u8BA4";
@@ -24924,6 +24562,7 @@ export {
   DEPLOY_FAILURE_HINT,
   Ssh2Transport,
   Store,
+  legacyServiceFor,
   main,
   resolveDockerBinary,
   runnerRemovalReferences,

@@ -23,16 +23,8 @@
       "cicd.runner.save",
       "cicd.runner.delete",
       "cicd.runner.test",
-      "cicd.project.list",
-      "cicd.project.create",
-      "cicd.project.update",
-      "cicd.project.init.local",
-      "cicd.project.delete",
-      "cicd.run.start",
-      "cicd.run.status",
-      "cicd.run.logs",
-      "cicd.run.stop",
       "cicd.workflow.state",
+      "cicd.workflow.deployments",
       "cicd.workflow.save",
       "cicd.workflow.configuration",
       "cicd.workflow.part",
@@ -44,7 +36,10 @@
       "cicd.workflow.remove",
       "cicd.workflow.run",
       "cicd.workflow.status",
-      "cicd.workflow.cancel"
+      "cicd.workflow.cancel",
+      "cicd.workflow.stop",
+      "cicd.workflow.start",
+      "cicd.workflow.logs"
     ],
     "publicConfig": {
       "label": "CI/CD"

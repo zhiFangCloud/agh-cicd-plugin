@@ -33,7 +33,7 @@ const excluded =
   /^(?:\.git|\.agh|\.agh-local|\.ssh|node_modules|\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|.*\.(?:pem|key|p12|pfx)|\.aws|\.kube|\.docker|\.agnes|kubeconfig|.*\.kubeconfig)$/iu
 const quote = (arg) => `'${String(arg).replaceAll("'", "'\\''")}'`
 
-export function localCommand(command, args, { cwd, signal, timeoutMs = 60_000 } = {}) {
+export function localCommand(command, args, { cwd, signal, timeoutMs = 60_000, outputLimit: limit = outputLimit } = {}) {
   return new Promise((resolveResult, reject) => {
     signal?.throwIfAborted()
     const child = spawn(command, args, {
@@ -47,10 +47,10 @@ export function localCommand(command, args, { cwd, signal, timeoutMs = 60_000 } 
     let stdout = '',
       stderr = ''
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
-      stdout = (stdout + chunk).slice(-outputLimit)
+      stdout = (stdout + chunk).slice(-limit)
     })
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
-      stderr = (stderr + chunk).slice(-outputLimit)
+      stderr = (stderr + chunk).slice(-limit)
     })
     let error
     child.once('error', (cause) => {
@@ -615,5 +615,103 @@ export async function executeWorkflow(plan, runId, signal, record, previous, io 
     )
     for (const connection of sessions.values()) connection.close()
     await rm(temporary, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+// ---- deployed container lifecycle and logs -----------------------------------
+
+async function withHostSession(hosts, host, signal, io, work) {
+  const { docker = 'docker', transport } = io ?? {}
+  if (host === 'local') {
+    const read = async (args, label) => {
+      const result = await localCommand(docker, args, { signal, timeoutMs: 6000 })
+      if (result.code !== 0 || !result.stdout.trim()) throw new Error(label)
+      return result.stdout.trim()
+    }
+    const context = await localDockerContext(read)
+    const execDocker = (args, override) =>
+      localCommand(docker, ['--context', context, ...args], { signal, timeoutMs: 15_000, ...override })
+    const execShell = (command, override) =>
+      localCommand(command[0], command.slice(1), { signal, timeoutMs: 15_000, ...override })
+    return work({ execDocker, execShell })
+  }
+  const runner = hosts?.[host]
+  if (!runner) throw new Error('部署服务器不存在或已被删除')
+  if (!transport) throw new Error('SSH 执行连接不可用')
+  const connection = await transport.connect(runner, runner.fingerprint, runner.jump?.fingerprint)
+  try {
+    const execDocker = (args, override) =>
+      connection.exec(['docker', ...args].map(quote).join(' '), { signal, timeoutMs: 15_000, ...override })
+    const execShell = (command, override) =>
+      connection.exec(command.map(quote).join(' '), { signal, timeoutMs: 15_000, ...override })
+    return await work({ execDocker, execShell })
+  } finally {
+    connection.close()
+  }
+}
+
+function failureText(result) {
+  return `${result?.stderr ?? ''}\n${result?.stdout ?? ''}`.trim().slice(-1200)
+}
+
+export async function containerState(hosts, host, container, signal, io) {
+  return withHostSession(hosts, host, signal, io, async ({ execDocker }) => {
+    const result = await execDocker(
+      ['container', 'inspect', '--format', '{{.State.Status}}', container],
+      { timeoutMs: 12_000 },
+    )
+    if (result.code !== 0) return { exists: false, running: false, status: 'missing' }
+    const status = String(result.stdout ?? '').trim() || 'unknown'
+    return { exists: true, running: status === 'running', status }
+  })
+}
+
+export async function stopContainer(hosts, host, container, signal, io) {
+  return withHostSession(hosts, host, signal, io, async ({ execDocker }) => {
+    const result = await execDocker(['container', 'stop', container], { timeoutMs: 35_000 })
+    if (result.code !== 0) throw new Error(`停止容器失败：${failureText(result) || `退出码 ${result.code}`}`)
+    return true
+  })
+}
+
+export async function startContainer(hosts, host, container, signal, io) {
+  return withHostSession(hosts, host, signal, io, async ({ execDocker }) => {
+    const result = await execDocker(['container', 'start', container], { timeoutMs: 25_000 })
+    if (result.code !== 0) throw new Error(`启动容器失败：${failureText(result) || `退出码 ${result.code}`}`)
+    return true
+  })
+}
+
+export async function readContainerLogs(hosts, host, container, { tail = 200, since } = {}, signal, io) {
+  const count = Math.min(2000, Math.max(1, Number.isInteger(tail) ? tail : 200))
+  return withHostSession(hosts, host, signal, io, async ({ execDocker }) => {
+    const args = ['logs', '--tail', String(count)]
+    if (since) args.push('--since', String(since))
+    args.push(container)
+    const result = await execDocker(args, { timeoutMs: 20_000, outputLimit: 60_000 })
+    if (result.code !== 0) throw new Error(`读取容器日志失败：${failureText(result) || `退出码 ${result.code}`}`)
+    const combined = [result.stdout, result.stderr].filter((part) => part && part.trim()).join('\n')
+    return { logs: combined.slice(-60_000), tail: count }
+  })
+}
+
+export async function probeHostHttp(hosts, host, port, path, signal, io) {
+  const url = `http://127.0.0.1:${port}${path}`
+  if (host === 'local') {
+    return (io?.fetch ?? fetch)(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) }).then(
+      (res) => {
+        void res.body?.cancel().catch(() => {})
+        return res.ok
+      },
+      () => false,
+    )
+  }
+  try {
+    return await withHostSession(hosts, host, signal, io, async ({ execShell }) => {
+      const result = await execShell(['curl', '--fail', '--silent', '--max-time', '2', url], { timeoutMs: 3000 })
+      return result.code === 0
+    })
+  } catch {
+    return false
   }
 }

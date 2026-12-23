@@ -129,17 +129,17 @@ A legacy project's combined build and deploy on the DevOps platform:
 3. Triggers a platform build on that commit and waits for success;
 4. Deploys the produced image (replicas 1–5, default 1) and waits for the endpoint.
 
-## 6. Legacy projects and workflows
+## 6. Workflows and retired legacy projects
 
-**Run history** keeps legacy project runs. Legacy Agent tools still use legacy projects and settings: each legacy project is one local Git working copy that can be built and deployed as a single combined action on Local, Runner or DevOps platform.
+Workflows (four-configuration compositions) are the only project model in the CI/CD page and in Agent chat. The legacy project registry is retired: legacy project and legacy run Agent tools, services and page entries have been removed, and the page no longer shows legacy projects.
 
-Workflows (four-configuration compositions) are the recommended path. On first load the old repository model is migrated once:
+Data migrated from the old repository model on first load:
 
 - Local repositories keep their working directory and default runner;
 - Platform repositories become projects bound to their platform repository, with the local working copy initialized on demand;
 - Legacy build/deploy caches are removed.
 
-Every legacy project also needs a `Dockerfile` at the repository root and may provide a pipeline file:
+Every project also needs a `Dockerfile` at the repository root and may provide a pipeline file:
 
 ```yaml
 version: 1
@@ -152,7 +152,7 @@ build:
 
 Replace `test.script` with the project's real test command; the pipeline file stays in the project and is versioned with it. Scripts are not edited in the page.
 
-The legacy `cicd_project_create` tool uses an existing legacy workspace and initializes `<workspace>/repos/<name>`. For existing local code, use **Project configuration** with a workflow instead.
+Existing local code is used through a workflow's **Project configuration**; there is no separate legacy project creation step.
 
 ## 7. Run workflows from chat
 
@@ -162,31 +162,42 @@ With CI/CD enabled, start a new chat in any project under the same profile and s
 - "Only build the image for Local Docker Smoke Test": fetch, build and store the image; the result includes the image tag.
 - "Deploy nginx:alpine using the deployment settings of Local Docker Smoke Test": reads an existing image from the configured storage and deploys it. With a registry, provide the full reference within that registry.
 
-Chats with Full access run directly; under standard permissions the native approval appears in the turn's activity. Chats opened before a plugin update may still use the previous tool set — start a new chat.
+Ordinary writes are approved per call under standard permissions and auto-approved in Full access sessions; deletes still stop for a separate person confirmation on every call, even under Full access: after approval, a question form asks the person to type the exact saved name (60 seconds), and the delete runs only when the typed name matches. Stopping a deployed service also requires a separate person confirmation on every call, even under Full access. Chats opened before a plugin update may still use the previous tool set — start a new chat.
 
 | Task | Tool |
 | --- | --- |
 | List saved workflows and latest runs, prepare an exact target | `cicd_workflow_list` |
+| Read saved workspace/build/image/environment/workflow configurations, current revision, runners, deployed services and platform status (no credentials) | `cicd_workflow_config_list` |
+| List deployed services per deployment environment with state (running/stopped/missing), container, URL and timestamps | `cicd_workflow_deployments` |
 | Start a target under the current chat's permission rules | `cicd_workflow_run` |
+| Cancel an in-flight run (abort build/deploy); does not stop an already deployed service | `cicd_workflow_cancel` |
+| Stop an already deployed service container (docker stop; container and image are kept) — separate person confirmation every call | `cicd_workflow_service_stop` |
+| Start a stopped deployed service container again (docker start, health check awaited briefly) | `cicd_workflow_service_start` |
+| Read container output logs (docker logs; tail up to 2000 lines, optional since) | `cicd_workflow_container_logs` |
 | Read status, source, commit, image, container, stage logs and URL (waits up to 20 s by default, no approval) | `cicd_workflow_logs` |
 | Build and store an image only | `cicd_image_build` |
 | Deploy an existing image | `cicd_image_deploy` |
-| List legacy projects with platform readiness | `cicd_project_list` |
-| Create a legacy project | `cicd_project_create` |
+| Query DevOps platform quota and connection status | `cicd_workflow_quota` |
+| Check local Docker availability | `cicd_workflow_docker` |
+| Preflight a source and build (Dockerfile, build context) | `cicd_workflow_preflight` |
+| Create/update a workspace (project source) configuration | `cicd_workflow_workspace_save` |
+| Create/update a build configuration | `cicd_workflow_build_save` |
+| Create/update an image storage configuration | `cicd_workflow_image_save` |
+| Create/update a deployment environment | `cicd_workflow_environment_save` |
+| Create/update a workflow combination | `cicd_workflow_save` |
+| Delete a workflow / workspace / build / image / environment (after approval the person types the exact name; always a separate confirmation) | `cicd_workflow_delete`, `cicd_workflow_workspace_delete`, `cicd_workflow_build_delete`, `cicd_workflow_image_delete`, `cicd_workflow_environment_delete` |
 | List SSH runners (runnerId, name, host, fingerprint state) | `cicd_runner_list` |
-| Run one combined build & deploy on a chosen platform | `cicd_project_run` |
-| Read one run's status / stages / endpoint / error | `cicd_run_status` |
-| Wait for a run to settle (bounded, max 90 s per call) | `cicd_run_wait` |
-| Read paged logs | `cicd_run_logs` |
-| Cancel an in-flight run or stop a running deployment | `cicd_run_stop` |
 
-- `cicd_project_run` requires `platform` (`local` / `runner` / `cloud`); there is no default. For `runner`, pass `runnerId` or name from `cicd_runner_list` (or omit it to use the project's saved runner). For `cloud`, `replicas` defaults to 1.
-- Starting/stopping runs, `cicd_project_run` and `cicd_run_stop` require approval every time; `cicd_project_create` is additive and needs no approval.
+- Read-only queries need no approval. Configuration and workflow writes use the `revision` from `cicd_workflow_config_list` and are approved per call under standard permissions; Full access sessions auto-approve them. Starting a stopped service follows the same rule; stopping a deployed service always requires a separate person confirmation, even in Full access sessions.
+- The CI/CD page has a **My services** tab right after Workflows, listing each deployment environment's current service with start/stop buttons, a container log viewer and a refresh button that inspects live container state.
+- Deletes are blocked while referenced and always stop for a separate person confirmation (even in Full access sessions); after approval, a question form asks the person to type the exact saved name within 60 seconds, and nothing is deleted if it does not match.
+- SSH runner and DevOps credential creation/edit remain page-only; Agent tools provide read-only access and quota.
+- Legacy project tools and legacy project/run services have been removed.
 
 ## 8. Run history and stopping
 
-- Every workflow run and legacy build & deploy creates its own record: time, project, platform, state, commit, runner, endpoint, error and trigger source (Page / Agent conversation / Unknown).
-- **Run history** filters by project, channel and state; the panel shows the latest 20 workflow records by default.
+- Every workflow run creates its own record: time, workflow, platform, state, commit, runner, endpoint, error and trigger source (Page / Agent conversation / Unknown).
+- **Run history** filters by workflow, channel and state; the panel shows the latest 20 workflow records by default.
 - **View logs / View run** shows created and finished times, state, stages (build / test / deploy), image, commit, runner, endpoint, error and that run's own logs, refreshed every 2 seconds with a manual refresh option.
 - Queued or running runs, or runs with a running deployment, can be stopped:
   - Local: the in-flight build is cancelled (docker build process terminated); a deployed container is stopped;
@@ -201,7 +212,6 @@ Workflows, the four configuration types and SSH servers can be deleted inline. W
 - `DOCKER_UNAVAILABLE`: Docker is unavailable on the runner; check installation and permissions.
 - `INVALID_PIPELINE`: the project root lacks a `Dockerfile`, or the pipeline file is invalid.
 - `RUNNER_BUSY`: the runner already has an active run; wait or use another runner.
-- `LOCAL_NOT_READY`: a legacy tool's working copy is not initialized; use **Project configuration** for existing local code.
 - `LOCAL_CLONE_FAILED`: cloning the platform repository failed; check credentials and network.
 - `PUSH_FAILED`: automatic push to the platform failed; typically the platform repository has commits the local copy does not. Pull/merge locally and run again. Credentials are redacted from the error.
 - `AUTH_EXPIRED` / `AUTH_FORBIDDEN` (401/403): the DevOps token is invalid/expired or the account lacks the `cicd` grant; regenerate the token or contact an administrator.

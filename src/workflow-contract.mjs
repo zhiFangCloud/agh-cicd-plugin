@@ -81,6 +81,7 @@ const approvedSettingsService = (name, kind, inputSchema) =>
 
 export const workflowServices = {
   state: settingsService('state', 'query', object({})),
+  deployments: service('deployments', 'query', object({ refresh: { type: 'boolean' } }, [])),
   save: approvedSettingsService('save', 'effect', object({ revision, workflow })),
   configuration: approvedSettingsService('configuration', 'effect', object({ revision, configuration })),
   part: approvedSettingsService(
@@ -115,6 +116,30 @@ export const workflowServices = {
   run: service('run', 'effect', object({ revision, workflowId: string(64) }, ['revision']), 'always', 65536, { destructive: true, openWorld: true }),
   status: service('status', 'query', object({ runId: string(64) })),
   cancel: service('cancel', 'effect', object({ runId: string(64) }), 'always', 65536, { destructive: true, openWorld: true }),
+  stop: service(
+    'stop',
+    'effect',
+    object({ environmentId: string(64) }),
+    'always',
+    65536,
+    { destructive: true, openWorld: true },
+  ),
+  start: service(
+    'start',
+    'effect',
+    object({ environmentId: string(64) }),
+    'always',
+    65536,
+    { destructive: false, openWorld: true },
+  ),
+  logs: service(
+    'logs',
+    'query',
+    object(
+      { environmentId: string(64), tail: integer(1, 2000), since: { type: 'string', maxLength: 64 } },
+      ['environmentId'],
+    ),
+  ),
 }
 
 export const workflowRuntimeId = 'cicdworkflow'

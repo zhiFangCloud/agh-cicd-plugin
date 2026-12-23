@@ -1,6 +1,6 @@
 {
   "name": "@zhifangcloud/agh-cicd-plugin",
-  "version": "0.5.8",
+  "version": "0.5.12",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -46,18 +46,30 @@
             "prefix": "cicd_",
             "names": [
               "cicd_runner_list",
-              "cicd_project_list",
-              "cicd_run_status",
-              "cicd_run_wait",
-              "cicd_run_logs",
-              "cicd_project_create",
-              "cicd_project_run",
-              "cicd_run_stop",
               "cicd_workflow_list",
-              "cicd_workflow_run",
+              "cicd_workflow_config_list",
+              "cicd_workflow_deployments",
               "cicd_workflow_logs",
+              "cicd_workflow_container_logs",
+              "cicd_workflow_quota",
+              "cicd_workflow_docker",
+              "cicd_workflow_preflight",
+              "cicd_workflow_save",
+              "cicd_workflow_workspace_save",
+              "cicd_workflow_build_save",
+              "cicd_workflow_image_save",
+              "cicd_workflow_environment_save",
+              "cicd_workflow_run",
+              "cicd_workflow_cancel",
+              "cicd_workflow_service_stop",
+              "cicd_workflow_service_start",
               "cicd_image_build",
-              "cicd_image_deploy"
+              "cicd_image_deploy",
+              "cicd_workflow_delete",
+              "cicd_workflow_workspace_delete",
+              "cicd_workflow_build_delete",
+              "cicd_workflow_image_delete",
+              "cicd_workflow_environment_delete"
             ]
           },
           "services": [
@@ -443,313 +455,6 @@
               }
             },
             {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.project.list",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.project.create",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "minLength": 2,
-                    "maxLength": 63
-                  },
-                  "description": {
-                    "type": "string",
-                    "maxLength": 500
-                  }
-                },
-                "required": [
-                  "name"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.project.update",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "projectId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "description": {
-                    "type": "string",
-                    "maxLength": 500
-                  },
-                  "defaultRunnerId": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "projectId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": false,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "never",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.project.init.local",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "projectId": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "projectId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.project.delete",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "projectId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "confirmName": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "keepCloudRepo": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "projectId",
-                  "confirmName"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.run.start",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "projectId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "platform": {
-                    "type": "string",
-                    "enum": [
-                      "local",
-                      "runner",
-                      "cloud"
-                    ]
-                  },
-                  "runnerId": {
-                    "type": "string"
-                  },
-                  "replicas": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 5
-                  },
-                  "includeUncommitted": {
-                    "type": "boolean"
-                  },
-                  "trigger": {
-                    "type": "string",
-                    "enum": [
-                      "page",
-                      "agent",
-                      "unknown"
-                    ]
-                  }
-                },
-                "required": [
-                  "projectId",
-                  "platform"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.run.status",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "runId": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "runId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.run.logs",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "runId": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "cursor": {
-                    "type": "string",
-                    "maxLength": 256
-                  },
-                  "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 1000
-                  }
-                },
-                "required": [
-                  "runId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.run.stop",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "runId": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "runId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
               "name": "cicd.workflow.state",
               "scope": "profile",
               "kind": "query",
@@ -765,6 +470,27 @@
               },
               "timeoutMs": 30000,
               "maxResultBytes": 131072
+            },
+            {
+              "name": "cicd.workflow.deployments",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "refresh": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536
             },
             {
               "name": "cicd.workflow.save",
@@ -1774,6 +1500,104 @@
                 "requiresApproval": "always",
                 "approvalScopes": []
               }
+            },
+            {
+              "name": "cicd.workflow.stop",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isOpenWorld": true,
+                "isDestructive": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.workflow.start",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isOpenWorld": true,
+                "isDestructive": false,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.workflow.logs",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "tail": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000
+                  },
+                  "since": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536
             }
           ],
           "managedServices": [
@@ -1795,12 +1619,12 @@
         "metadata": {
           "displayName": "CI/CD",
           "summary": "Project-centric CI/CD: build and deploy each project as one action on local Docker, an SSH runner, or the aisidevops DevOps platform.",
-          "description": "Connect the aisidevops platform with your account and a personal API token (create one at https://sxdevops.aisi-devops.com → avatar → Personal API Token). A project is one local git working copy that builds and deploys as a single combined action on any of three platforms: Local (Docker on this machine), Runner (SSH Linux host with Docker; JumpServer special username or ProxyJump jump host supported), or DevOps platform (auto-creates/links a same-name repo, pushes local HEAD, then builds and deploys with configurable replicas). Every run records stages, logs, image tag and endpoint; runs and deployments can be viewed and stopped from the page or the Agent conversation (approval required per write). Project deletion, credential and runner editing stay page-only.",
+          "description": "Connect the aisidevops platform with your account and a personal API token (create one at https://sxdevops.aisi-devops.com → avatar → Personal API Token). A project is one local git working copy that builds and deploys as a single combined action on any of three platforms: Local (Docker on this machine), Runner (SSH Linux host with Docker; JumpServer special username or ProxyJump jump host supported), or DevOps platform (auto-creates/links a same-name repo, pushes local HEAD, then builds and deploys with configurable replicas). Every run records stages, logs, image tag and endpoint; runs and deployments can be viewed and stopped from the page or the Agent conversation (approval required per write). Editing workflows, credentials and runners stays page-only.",
           "locales": {
             "zh-CN": {
               "displayName": "CI/CD",
               "summary": "以项目为中心的 CI/CD：每个项目可在本地 Docker、SSH Runner 或 DevOps 平台上，以一次「构建并部署」整体运行。",
-              "description": "使用平台账号与个人 API Token 连接 aisidevops 平台（令牌在 https://sxdevops.aisi-devops.com 右上角头像 →「个人 API Token」获取）。每个项目是一份本地 git 工作副本，可在三种平台上以一次「构建并部署」整体运行：本地（本机 Docker）、Runner（已安装 Docker 的 SSH Linux 主机，支持 JumpServer 特殊用户名直连与 ProxyJump 跳板机）、DevOps 平台（自动创建/关联同名仓库、推送本地 HEAD 后构建部署，副本数可配）。每次运行记录阶段、日志、镜像标签与访问地址；页面与 Agent 对话都可触发、查看日志并停止（写操作逐次审批）。删除项目、修改凭据与编辑 Runner 仅限页面操作。"
+              "description": "使用平台账号与个人 API Token 连接 aisidevops 平台（令牌在 https://sxdevops.aisi-devops.com 右上角头像 →「个人 API Token」获取）。每个项目是一份本地 git 工作副本，可在三种平台上以一次「构建并部署」整体运行：本地（本机 Docker）、Runner（已安装 Docker 的 SSH Linux 主机，支持 JumpServer 特殊用户名直连与 ProxyJump 跳板机）、DevOps 平台（自动创建/关联同名仓库、推送本地 HEAD 后构建部署，副本数可配）。每次运行记录阶段、日志、镜像标签与访问地址；页面与 Agent 对话都可触发、查看日志并停止（写操作逐次审批）。编辑工作流、修改凭据与编辑 Runner 仅限页面操作。"
             }
           }
         }
@@ -1825,7 +1649,7 @@
         "zh-CN": {
           "displayName": "CI/CD",
           "summary": "以项目为中心的 CI/CD：每个项目可在本地 Docker、SSH Runner 或 DevOps 平台上，以一次「构建并部署」整体运行。",
-          "description": "使用平台账号与个人 API Token 连接 aisidevops 平台（令牌在 https://sxdevops.aisi-devops.com 右上角头像 →「个人 API Token」获取）。每个项目是一份本地 git 工作副本，可在三种平台上以一次「构建并部署」整体运行：本地（本机 Docker）、Runner（已安装 Docker 的 SSH Linux 主机，支持 JumpServer 特殊用户名直连与 ProxyJump 跳板机）、DevOps 平台（自动创建/关联同名仓库、推送本地 HEAD 后构建部署，副本数可配）。每次运行记录阶段、日志、镜像标签与访问地址；页面与 Agent 对话都可触发、查看日志并停止（写操作逐次审批）。删除项目、修改凭据与编辑 Runner 仅限页面操作。"
+          "description": "使用平台账号与个人 API Token 连接 aisidevops 平台（令牌在 https://sxdevops.aisi-devops.com 右上角头像 →「个人 API Token」获取）。每个项目是一份本地 git 工作副本，可在三种平台上以一次「构建并部署」整体运行：本地（本机 Docker）、Runner（已安装 Docker 的 SSH Linux 主机，支持 JumpServer 特殊用户名直连与 ProxyJump 跳板机）、DevOps 平台（自动创建/关联同名仓库、推送本地 HEAD 后构建部署，副本数可配）。每次运行记录阶段、日志、镜像标签与访问地址；页面与 Agent 对话都可触发、查看日志并停止（写操作逐次审批）。编辑工作流、修改凭据与编辑 Runner 仅限页面操作。"
         }
       }
     },
