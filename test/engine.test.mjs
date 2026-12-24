@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startPipelineRuntime } from '../src/pipeline-engine.mjs'
-import { ensureSchema, savePipeline, storeKeys } from '../src/pipeline-store.mjs'
+import { ensureSchema, savePipeline, SECRET_MASK, storeKeys } from '../src/pipeline-store.mjs'
 
 function memoryStore() {
   const map = new Map()
@@ -16,7 +16,7 @@ function memoryStore() {
   }
 }
 
-function createRuntime() {
+function createRuntime(ioOverrides = {}) {
   const store = memoryStore()
   ensureSchema(store)
   const controller = new AbortController()
@@ -36,9 +36,17 @@ function createRuntime() {
       resolveDockerBinary: async () => {
         throw new Error('本测试未启用 Docker')
       },
+      lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      ...ioOverrides,
     },
   )
   return { store, runtime, controller, shutdown: () => shutdown?.() }
+}
+
+// 用公网测试域名触发真实 SSRF 校验，再把请求转发到本机测试服务器。
+function testFetch(serverUrl) {
+  return (url, init) =>
+    globalThis.fetch(String(url).replace('http://api.example.test', serverUrl).replace('https://open.feishu.cn', serverUrl), init)
 }
 
 async function waitFor(check, label = '条件', timeoutMs = 8000) {
@@ -253,7 +261,7 @@ test('http 节点发送请求、引用变量并脱敏响应内容', async () => 
     res.end(JSON.stringify({ echo: body, auth: req.headers.authorization, path: req.url }))
   })
   try {
-    const { store, runtime } = createRuntime()
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
     const pipeline = savePipeline(store, {
       name: 'http-flow',
       variables: [
@@ -270,7 +278,7 @@ test('http 节点发送请求、引用变量并脱敏响应内容', async () => 
               type: 'http',
               params: {
                 method: 'POST',
-                url: `${server.url}/deploy?env=\${{ vars.env }}`,
+                url: `http://api.example.test/deploy?env=\${{ vars.env }}`,
                 headers: 'Content-Type: application/json\nAuthorization: Bearer ${{ vars.token }}',
                 body: '{"env":"${{ vars.env }}"}',
               },
@@ -304,11 +312,11 @@ test('http 节点非 2xx 失败并阻断下游', async () => {
     res.end('upstream down')
   })
   try {
-    const { store, runtime } = createRuntime()
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
     const pipeline = savePipeline(
       store,
       basePipeline([
-        { id: 'bad', name: '失败请求', type: 'http', params: { method: 'GET', url: `${server.url}/fail` } },
+        { id: 'bad', name: '失败请求', type: 'http', params: { method: 'GET', url: 'http://api.example.test/fail' } },
         { id: 'after', name: '下游', type: 'script', dependsOn: ['bad'], params: { script: 'echo never' } },
       ]),
     )
@@ -345,7 +353,7 @@ test('feishu 节点发送富文本消息并支持签名校验', async () => {
     )
   })
   try {
-    const { store, runtime } = createRuntime()
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
     const pipeline = savePipeline(store, {
       name: 'feishu-flow',
       variables: [
@@ -361,7 +369,7 @@ test('feishu 节点发送富文本消息并支持签名校验', async () => {
               name: '飞书通知',
               type: 'feishu',
               params: {
-                webhook: `${server.url}/hook`,
+                webhook: 'https://open.feishu.cn/hook',
                 msgType: 'post',
                 title: '发布通知',
                 message: '流水线 ${{ vars.env }} 完成',
@@ -385,6 +393,11 @@ test('feishu 节点发送富文本消息并支持签名校验', async () => {
     assert.ok(payload.timestamp)
     assert.ok(payload.sign)
     assert.equal(JSON.stringify(payload).includes('secret-value'), false)
+    // 运行快照里的节点参数与变量同样不能明文保留敏感值。
+    assert.equal(notify.params.webhook, SECRET_MASK)
+    assert.equal(notify.params.signSecret, SECRET_MASK)
+    assert.equal(run.variables.find((item) => item.name === 'hookSecret').value, '***')
+    assert.equal(JSON.stringify(run).includes('secret-value'), false)
 
     const failing = savePipeline(
       store,
@@ -393,7 +406,7 @@ test('feishu 节点发送富文本消息并支持签名校验', async () => {
           id: 'bad',
           name: '失败通知',
           type: 'feishu',
-          params: { webhook: `${server.url}/fail`, msgType: 'text', message: 'hello' },
+          params: { webhook: 'https://open.feishu.cn/fail', msgType: 'text', message: 'hello' },
         },
       ]),
     )
@@ -446,4 +459,44 @@ test('运行时 data 接口与引擎共用同一存储（Agent 工具读写一�
   assert.equal(runtime.data.getPipeline(saved.id), null)
   assert.deepEqual(runtime.data.readRunners(), [])
   assert.ok(Array.isArray(runtime.data.readEnvironments()))
+})
+
+
+test('http 节点拒绝内网地址与自动跟随重定向', async () => {
+  const { store, runtime } = createRuntime()
+  const blocked = savePipeline(
+    store,
+    basePipeline([{ id: 'ssrf', name: '内网请求', type: 'http', params: { method: 'GET', url: 'http://127.0.0.1:4177/health' } }]),
+  )
+  const blockedRun = await waitRun(store, runtime.start(blocked.id).runId)
+  assert.equal(blockedRun.state, 'failed')
+  assert.match(blockedRun.nodes[0].error, /不能指向本机、内网或保留地址/)
+
+  const server = await withServer((_req, res) => {
+    res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data' })
+    res.end()
+  })
+  try {
+    const { store: redirectStore, runtime: redirectRuntime } = createRuntime({ fetch: testFetch(server.url) })
+    const redirect = savePipeline(
+      redirectStore,
+      basePipeline([{ id: 'redir', name: '重定向请求', type: 'http', params: { method: 'GET', url: 'http://api.example.test/start' } }]),
+    )
+    const redirectRun = await waitRun(redirectStore, redirectRuntime.start(redirect.id).runId)
+    assert.equal(redirectRun.state, 'failed')
+    assert.match(redirectRun.nodes[0].error, /重定向（302）/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('script 节点工作目录限制在工作区或代码来源目录内', async () => {
+  const { store, runtime } = createRuntime()
+  const pipeline = savePipeline(
+    store,
+    basePipeline([{ id: 'escape', name: '越界目录', type: 'script', params: { script: 'echo hi', cwd: '..' } }]),
+  )
+  const run = await waitRun(store, runtime.start(pipeline.id).runId)
+  assert.equal(run.state, 'failed')
+  assert.match(run.nodes[0].error, /必须位于运行工作区或本地代码来源目录内/)
 })

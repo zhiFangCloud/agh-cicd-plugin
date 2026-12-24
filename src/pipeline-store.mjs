@@ -53,16 +53,9 @@ const hostPattern = /^[A-Za-z0-9._:-]{1,255}$/u
 const fingerprintPattern = /^SHA256:[A-Za-z0-9+/]{43}=?$/u
 
 // 托管运行时（profileRuntime）拿到的是 managed:<id> 命名空间，而服务调用上下文拿到的是
-// profile:<profileId> 命名空间；两者不是同一份存储。引擎的异步运行在服务调用结束后仍需写记录，
-// 只能使用托管运行时存储，因此统一以运行时存储为准，并在首次访问时从旧命名空间导入 Runner/环境。
-let runtimeStore = null
-let legacyChecked = false
-
-export function setRuntimeStore(store) {
-  runtimeStore = store
-}
-
-function importLegacyResources(store, legacy) {
+// profile:<profileId> 命名空间；两者不是同一份存储。服务层按注册闭包绑定当前 profile 的运行时存储，
+// 首次访问时从旧命名空间导入 Runner/环境；旧数据导入标记写在各 profile 自己的 store 中，不使用模块级单例。
+export function importLegacyResources(store, legacy) {
   if (!legacy || typeof legacy.get !== 'function') return
   if (store.get('pl.legacyImported')) return
   try {
@@ -74,7 +67,25 @@ function importLegacyResources(store, legacy) {
     ) {
       store.set(storeKeys.runners, legacyRunners)
     }
-    const legacyEnvs = legacy.get(storeKeys.environments)
+    let legacyEnvs = legacy.get(storeKeys.environments)
+    // 0.5.13 及更早版本把部署环境保存在 workflow-settings.environments 中。
+    if (!Array.isArray(legacyEnvs) || !legacyEnvs.length) {
+      const legacySettings = legacy.get('workflow-settings')
+      if (Array.isArray(legacySettings?.environments)) {
+        legacyEnvs = legacySettings.environments
+          .map((row) => {
+            try {
+              return sanitizeEnvironment(
+                { ...row, id: typeof row?.id === 'string' && row.id ? row.id : undefined },
+                undefined,
+              )
+            } catch {
+              return null
+            }
+          })
+          .filter(Boolean)
+      }
+    }
     if (Array.isArray(legacyEnvs) && legacyEnvs.length) {
       const existing = readArray(store, storeKeys.environments)
       if (!existing.some((row) => row && row.id !== 'local')) {
@@ -86,16 +97,6 @@ function importLegacyResources(store, legacy) {
   } finally {
     store.set('pl.legacyImported', true)
   }
-}
-
-export function requireStore(context) {
-  const store = runtimeStore ?? context?.store
-  if (!store) throw new Error('CI/CD 配置存储不可用')
-  if (runtimeStore && !legacyChecked && context?.store && context.store !== runtimeStore) {
-    legacyChecked = true
-    importLegacyResources(runtimeStore, context.store)
-  }
-  return store
 }
 
 const readArray = (store, key) => {
@@ -205,6 +206,134 @@ export function ensureSchema(store) {
 
 // ---- pipelines ---------------------------------------------------------------
 
+export const SECRET_MASK = '••••••••'
+const sensitiveHeaderPattern = /(?:authorization|cookie|token|secret|api[-_]?key|password|passwd|credential|session)/iu
+
+function maskHeaderText(text) {
+  return String(text ?? '')
+    .split(/\r?\n/u)
+    .map((raw) => {
+      const line = raw.trim()
+      if (!line) return raw
+      const separator = line.indexOf(':')
+      if (separator <= 0) return raw
+      const name = line.slice(0, separator).trim()
+      const value = line.slice(separator + 1).trim()
+      if (value && sensitiveHeaderPattern.test(name)) return `${name}: ${SECRET_MASK}`
+      return raw
+    })
+    .join('\n')
+}
+
+// 向页面、Agent 工具与运行快照输出前脱敏敏感参数（保留结构，供编辑时识别并沿用旧值）。
+export function maskNodeParams(type, params) {
+  const cloned = JSON.parse(JSON.stringify(params ?? {}))
+  if (type === 'feishu') {
+    if (cloned.webhook) cloned.webhook = SECRET_MASK
+    if (cloned.signSecret) cloned.signSecret = SECRET_MASK
+  } else if (type === 'http') {
+    if (cloned.headers) cloned.headers = maskHeaderText(cloned.headers)
+  }
+  return cloned
+}
+
+export function maskPipeline(pipeline) {
+  if (!pipeline || typeof pipeline !== 'object') return pipeline
+  const cloned = JSON.parse(JSON.stringify(pipeline))
+  cloned.variables = (cloned.variables ?? []).map((variable) => ({
+    ...variable,
+    value: variable.secret ? (variable.value ? SECRET_MASK : '') : variable.value,
+  }))
+  cloned.stages = (cloned.stages ?? []).map((stage) => ({
+    ...stage,
+    nodes: (stage.nodes ?? []).map((node) => ({
+      ...node,
+      params: maskNodeParams(node.type, node.params),
+    })),
+  }))
+  return cloned
+}
+
+export function pipelineSummary(pipeline) {
+  const masked = maskPipeline(pipeline)
+  return {
+    id: masked.id,
+    name: masked.name,
+    description: masked.description,
+    source: masked.source,
+    revision: masked.revision,
+    createdAt: masked.createdAt,
+    updatedAt: masked.updatedAt,
+    maxParallelNodes: masked.maxParallelNodes,
+    variables: masked.variables ?? [],
+    stages: (masked.stages ?? []).map((stage) => ({
+      name: stage.name,
+      nodes: (stage.nodes ?? []).map((node) => ({ id: node.id, name: node.name, type: node.type })),
+    })),
+  }
+}
+
+function keepSecretValue(incoming, existing) {
+  const value = incoming === undefined || incoming === null ? '' : String(incoming)
+  if ((value === '' || value === SECRET_MASK) && typeof existing === 'string' && existing !== '') return existing
+  return value
+}
+
+function restoreHeaderSecrets(incomingHeaders, existingHeaders) {
+  const existing = new Map()
+  for (const raw of String(existingHeaders ?? '').split(/\r?\n/u)) {
+    const line = raw.trim()
+    const separator = line.indexOf(':')
+    if (separator <= 0) continue
+    existing.set(line.slice(0, separator).trim().toLowerCase(), line.slice(separator + 1).trim())
+  }
+  return String(incomingHeaders ?? '')
+    .split(/\r?\n/u)
+    .map((raw) => {
+      const line = raw.trim()
+      if (!line) return raw
+      const separator = line.indexOf(':')
+      if (separator <= 0) return raw
+      const name = line.slice(0, separator).trim()
+      const value = line.slice(separator + 1).trim()
+      if (!sensitiveHeaderPattern.test(name)) return raw
+      return `${name}: ${keepSecretValue(value, existing.get(name.toLowerCase()))}`
+    })
+    .join('\n')
+}
+
+// 编辑保存时把脱敏占位/留空的敏感字段恢复为已保存的真实值，避免页面回写覆盖密钥。
+export function restorePipelineSecrets(input, existing) {
+  if (!existing || !input || typeof input !== 'object') return input
+  const restored = JSON.parse(JSON.stringify(input))
+  const existingVariables = new Map((existing.variables ?? []).map((variable) => [variable.name, variable]))
+  restored.variables = (restored.variables ?? []).map((variable) => {
+    if (!variable?.secret) return variable
+    const previous = existingVariables.get(variable.name)
+    return { ...variable, value: keepSecretValue(variable.value, previous?.value) }
+  })
+  const existingNodes = new Map()
+  for (const stage of existing.stages ?? []) {
+    for (const node of stage.nodes ?? []) existingNodes.set(node.id, node)
+  }
+  restored.stages = (restored.stages ?? []).map((stage) => ({
+    ...stage,
+    nodes: (stage.nodes ?? []).map((node) => {
+      const previous = existingNodes.get(node.id)
+      if (!previous || !node?.params) return node
+      const params = { ...node.params }
+      if (node.type === 'feishu') {
+        if ('webhook' in params) params.webhook = keepSecretValue(params.webhook, previous.params?.webhook)
+        if ('signSecret' in params) params.signSecret = keepSecretValue(params.signSecret, previous.params?.signSecret)
+      } else if (node.type === 'http' && 'headers' in params) {
+        params.headers = restoreHeaderSecrets(params.headers, previous.params?.headers)
+      }
+      return { ...node, params }
+    }),
+  }))
+  return restored
+}
+
 export function listPipelines(store) {
   const ids = readArray(store, storeKeys.pipelineIndex)
   const rows = []
@@ -224,7 +353,8 @@ export function savePipeline(store, input) {
   const now = new Date().toISOString()
   const existing = typeof input?.id === 'string' ? getPipeline(store, input.id) : null
   if (input?.id && !existing) throw new Error('流水线不存在或已被删除')
-  const compiled = compilePipeline(input, {
+  const effectiveInput = restorePipelineSecrets(input, existing)
+  const compiled = compilePipeline(effectiveInput, {
     runners: readRunners(store),
     environments: readEnvironments(store),
   })
@@ -330,7 +460,8 @@ function resolveJump(inputJump, removeJump, existingJump) {
   const fingerprint = String(inputJump?.fingerprint ?? '').trim() || undefined
   if (fingerprint && !fingerprintPattern.test(fingerprint))
     throw new Error('跳板机主机指纹格式应为 SHA256:<base64>')
-  const effectiveFingerprint = fingerprint ?? (addressChanged ? undefined : base?.fingerprint)
+  // 跳板机地址或用户名变化后必须重新确认主机指纹，不能沿用旧指纹。
+  const effectiveFingerprint = addressChanged ? undefined : (fingerprint ?? base?.fingerprint)
   return {
     host,
     port,
@@ -382,7 +513,8 @@ export function normalizeRunnerInput(input, existing) {
   const fingerprint = String(input?.fingerprint ?? '').trim() || undefined
   if (fingerprint && !fingerprintPattern.test(fingerprint))
     throw new Error('主机指纹格式应为 SHA256:<base64>')
-  const effectiveFingerprint = fingerprint ?? (addressChanged ? undefined : existing?.fingerprint)
+  // 主机地址或用户名变化后旧指纹失效，需保存后重新测试并确认新指纹。
+  const effectiveFingerprint = addressChanged ? undefined : (fingerprint ?? existing?.fingerprint)
   const jump = resolveJump(input?.jump, input?.removeJump === true, existing?.jump)
   return {
     id: existing?.id ?? (typeof input?.id === 'string' && input.id.trim() ? input.id.trim() : randomUUID()),
@@ -405,6 +537,14 @@ export function saveRunner(store, input) {
   const existing = typeof input?.id === 'string' ? runners.find((row) => row.id === input.id) : undefined
   if (input?.id && !existing) throw new Error('机器不存在或已被删除')
   const runner = normalizeRunnerInput(input, existing)
+  if (existing?.fingerprint && runner.fingerprint && runner.fingerprint !== existing.fingerprint)
+    throw new Error('不得覆盖已保存的主机指纹；如需更换主机请新建机器')
+  if (
+    existing?.jump?.fingerprint &&
+    runner.jump?.fingerprint &&
+    runner.jump.fingerprint !== existing.jump.fingerprint
+  )
+    throw new Error('不得覆盖已保存的跳板机主机指纹；如需更换跳板机请新建机器')
   if (runners.some((row) => row.id !== runner.id && row.name.toLowerCase() === runner.name.toLowerCase()))
     throw new Error('已存在同名机器')
   const next = existing ? runners.map((row) => (row.id === runner.id ? runner : row)) : [...runners, runner]
@@ -560,7 +700,8 @@ export function readDeployment(store, environmentId) {
 }
 
 export function writeDeployment(store, environmentId, record) {
-  store.set(storeKeys.deployment(environmentId), record)
+  // 宿主 store 只接受纯 JSON，写入前清理 undefined 等非 JSON 字段。
+  store.set(storeKeys.deployment(environmentId), JSON.parse(JSON.stringify(record)))
   const index = readDeploymentIndex(store)
   if (!index.includes(environmentId)) store.set(storeKeys.deploymentIndex, [...index, environmentId])
 }

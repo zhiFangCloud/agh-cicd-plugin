@@ -11,12 +11,16 @@ import {
   readDeploymentHistory,
   readEnvironments,
   readRunners,
+  getPipeline,
+  importLegacyResources,
+  maskPipeline,
   readRun,
   registerRun,
   saveEnvironment,
   savePipeline,
   saveRunner,
   runSummary,
+  SECRET_MASK,
   storeKeys,
   writeDeployment,
 } from '../src/pipeline-store.mjs'
@@ -200,4 +204,127 @@ test('运行记录、部署记录与历史裁剪', () => {
     ['d2'],
   )
   assert.equal(readDeployment(store, 'local').container, 'container-2')
+})
+
+
+test('流水线密钥脱敏并在保存时沿用旧值', () => {
+  const store = memoryStore()
+  ensureSchema(store)
+  const saved = savePipeline(store, {
+    name: 'secrets',
+    variables: [
+      { name: 'token', value: 'real-secret-token', secret: true },
+      { name: 'env', value: 'prod' },
+    ],
+    stages: [
+      {
+        name: '阶段',
+        nodes: [
+          {
+            id: 'n1',
+            name: '通知',
+            type: 'feishu',
+            params: {
+              webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/real-hook',
+              message: 'hi',
+              signSecret: 'real-sign-secret',
+            },
+          },
+          {
+            id: 'n2',
+            name: '请求',
+            type: 'http',
+            params: {
+              url: 'https://api.example.com/deploy',
+              headers: 'Content-Type: application/json\nAuthorization: Bearer real-token',
+            },
+          },
+        ],
+      },
+    ],
+  })
+  const masked = maskPipeline(saved)
+  assert.equal(masked.variables[0].value, SECRET_MASK)
+  assert.equal(masked.variables[1].value, 'prod')
+  assert.equal(masked.stages[0].nodes[0].params.webhook, SECRET_MASK)
+  assert.equal(masked.stages[0].nodes[0].params.signSecret, SECRET_MASK)
+  assert.match(masked.stages[0].nodes[1].params.headers, /Authorization: ••••••••/)
+  assert.equal(JSON.stringify(masked).includes('real-secret-token'), false)
+  assert.equal(JSON.stringify(masked).includes('real-hook'), false)
+  assert.equal(JSON.stringify(masked).includes('real-sign-secret'), false)
+
+  savePipeline(store, masked)
+  const restored = getPipeline(store, saved.id)
+  assert.equal(restored.variables[0].value, 'real-secret-token')
+  assert.equal(restored.stages[0].nodes[0].params.webhook, 'https://open.feishu.cn/open-apis/bot/v2/hook/real-hook')
+  assert.equal(restored.stages[0].nodes[0].params.signSecret, 'real-sign-secret')
+  assert.match(restored.stages[0].nodes[1].params.headers, /Authorization: Bearer real-token/)
+})
+
+test('Runner 保存禁止覆盖已有主机指纹和跳板机指纹', () => {
+  const store = memoryStore()
+  ensureSchema(store)
+  const base = {
+    name: 'runner-fp',
+    host: '10.0.0.9',
+    port: 22,
+    username: 'root',
+    authType: 'key',
+    privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\naaa',
+    workdir: '/tmp/agh-runner',
+  }
+  const jumpBase = {
+    host: '10.0.0.1',
+    port: 22,
+    username: 'jump',
+    authType: 'key',
+    privateKey: base.privateKey,
+  }
+  const runner = saveRunner(store, {
+    ...base,
+    fingerprint: `SHA256:${'a'.repeat(43)}=`,
+    jump: { ...jumpBase, fingerprint: `SHA256:${'c'.repeat(43)}=` },
+  })
+  assert.throws(
+    () => saveRunner(store, { ...base, id: runner.id, fingerprint: `SHA256:${'b'.repeat(43)}=` }),
+    /不得覆盖已保存的主机指纹/,
+  )
+  assert.throws(
+    () =>
+      saveRunner(store, {
+        ...base,
+        id: runner.id,
+        jump: { ...jumpBase, fingerprint: `SHA256:${'d'.repeat(43)}=` },
+      }),
+    /跳板机主机指纹/,
+  )
+})
+
+test('部署记录写入清理 undefined，旧版 workflow-settings 环境可迁移', () => {
+  const store = memoryStore()
+  ensureSchema(store)
+  const now = new Date().toISOString()
+  writeDeployment(store, 'node:p:1', {
+    deploymentId: 'd1',
+    environmentId: 'node:p:1',
+    container: 'c1',
+    state: 'running',
+    deployedAt: now,
+    environmentName: undefined,
+    stoppedAt: undefined,
+  })
+  const record = readDeployment(store, 'node:p:1')
+  assert.equal(Object.values(record).some((value) => value === undefined), false)
+
+  const target = memoryStore()
+  ensureSchema(target)
+  const legacy = memoryStore()
+  legacy.set('workflow-settings', {
+    environments: [
+      { id: 'prod', name: '生产', host: 'local', bind: '0.0.0.0', port: 80, containerPort: 8080, url: '', healthPath: '/health' },
+    ],
+  })
+  importLegacyResources(target, legacy)
+  assert.ok(readEnvironments(target).some((env) => env.id === 'prod'))
+  assert.equal(target.get('pl.legacyImported'), true)
 })

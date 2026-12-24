@@ -1,6 +1,6 @@
 {
   "name": "@zhifangcloud/agh-cicd-plugin",
-  "version": "1.0.16",
+  "version": "1.0.18",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -160,7 +160,7 @@
                 "isDestructive": false,
                 "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -192,7 +192,7 @@
                 "isDestructive": true,
                 "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -230,7 +230,7 @@
                 "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -257,7 +257,7 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 262144
+              "maxResultBytes": 1048576
             },
             {
               "name": "cicd.run.list",
@@ -312,7 +312,7 @@
                 "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -362,7 +362,7 @@
                 "isDestructive": false,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -393,7 +393,7 @@
                 "isDestructive": true,
                 "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -425,7 +425,7 @@
                 "isDestructive": true,
                 "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -464,7 +464,7 @@
                 "isDestructive": false,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -495,7 +495,7 @@
                 "isDestructive": false,
                 "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -527,7 +527,7 @@
                 "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -582,7 +582,7 @@
                 "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -614,7 +614,7 @@
                 "isDestructive": false,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },
@@ -711,7 +711,7 @@
                 "isDestructive": true,
                 "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "never",
+                "requiresApproval": "always",
                 "approvalScopes": []
               }
             },

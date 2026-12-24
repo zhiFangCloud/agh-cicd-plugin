@@ -1,6 +1,8 @@
 import { createHmac, randomUUID } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -14,7 +16,9 @@ import {
   transfer,
 } from './pipeline-exec.mjs'
 import { TERMINAL_RUN_STATES, compilePipeline } from './pipeline-definition.mjs'
+import { parseDockerCommand } from './pipeline-exec.mjs'
 import {
+  SECRET_MASK,
   appendDeploymentRecord,
   appendHealthRecord,
   clearDeployment,
@@ -25,6 +29,7 @@ import {
   listPipelines,
   listRunIds,
   listRuns,
+  maskNodeParams,
   persistRun,
   readDeployment,
   readDeploymentIndex,
@@ -34,7 +39,6 @@ import {
   readRun,
   readRunners,
   registerRun,
-  requireStore,
   runSummary,
   saveEnvironment,
   savePipeline,
@@ -67,6 +71,84 @@ const errorText = (error) => {
 function within(root, path) {
   const rel = relative(root, path)
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+const imageNamePattern = /^[a-z0-9][a-z0-9._/-]*$/u
+const tagPattern = /^[\w][\w.-]{0,127}$/u
+const imageRefPattern =
+  /^(?:[a-z0-9][a-z0-9.-]*(?::[1-9]\d{0,4})?\/)?(?:[a-z0-9]+(?:[._-]+[a-z0-9]+)*\/)*[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[\w][\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/u
+const FEISHU_WEBHOOK_HOSTS = new Set(['open.feishu.cn', 'open.larksuite.com'])
+
+// 校验 realpath 后的目标仍在根目录内，防止通过符号链接逃逸目录边界。
+async function realWithin(root, candidate) {
+  try {
+    const realRoot = await realpath(root)
+    const realCandidate = await realpath(candidate)
+    return realCandidate === realRoot || within(realRoot, realCandidate)
+  } catch {
+    return within(root, candidate)
+  }
+}
+
+function parseIpv4(address) {
+  const parts = address.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null
+  return parts
+}
+
+export function isBlockedAddress(value) {
+  const address = String(value ?? '').trim().replace(/^\[|\]$/gu, '').toLowerCase().split('%')[0]
+  const family = isIP(address)
+  if (family === 4) {
+    const [a, b, c] = parseIpv4(address) ?? [0, 0, 0]
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 0 && c === 0) return true
+    if (a === 192 && b === 168) return true
+    if (a === 198 && (b === 18 || b === 19)) return true
+    return false
+  }
+  if (family === 6) {
+    if (address === '::' || address === '::1') return true
+    if (address.startsWith('::ffff:')) {
+      const tail = address.slice(7)
+      if (isIP(tail) === 4) return isBlockedAddress(tail)
+      return true
+    }
+    const first = address.split(':')[0]
+    if (/^f[cd][0-9a-f]{0,2}$/u.test(first)) return true
+    if (/^fe[89ab][0-9a-f]?$/u.test(first)) return true
+    if (/^ff[0-9a-f]{0,2}$/u.test(first)) return true
+    return false
+  }
+  return true
+}
+
+async function assertPublicHttpUrl(raw, label, { allowedHosts, lookupHost } = {}) {
+  const parsed = requireHttpUrl(raw, label)
+  const hostname = parsed.hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+  if (allowedHosts && !allowedHosts.has(hostname))
+    throw new Error(`${label}必须是飞书或 Lark 官方 Webhook 地址（open.feishu.cn / open.larksuite.com）`)
+  if (isIP(hostname)) {
+    if (isBlockedAddress(hostname)) throw new Error(`${label}不能指向本机、内网或保留地址`)
+    return parsed
+  }
+  let addresses
+  try {
+    addresses = await (lookupHost ?? ((host) => lookup(host, { all: true, verbatim: true })))(hostname)
+  } catch {
+    throw new Error(`无法解析${label}域名：${hostname}`)
+  }
+  const list = Array.isArray(addresses) ? addresses : [addresses]
+  if (!list.length) throw new Error(`无法解析${label}域名：${hostname}`)
+  for (const item of list) {
+    const address = typeof item === 'string' ? item : item?.address
+    if (!address || isBlockedAddress(address))
+      throw new Error(`${label}不能指向本机、内网或保留地址`)
+  }
+  return parsed
 }
 
 function checkedCommand(result, label) {
@@ -178,6 +260,7 @@ export function startPipelineRuntime(init, io = {}) {
   }
   const runLocal = io.localCommand ?? localCommand
   const resolveDocker = io.resolveDockerBinary ?? (async () => 'docker')
+  const fetchImpl = io.fetch ?? fetch
 
   // 插件重启后遗留的运行结果无法确认，统一标记为待核对。
   for (const runId of listRunIds(store)) {
@@ -348,7 +431,7 @@ export function startPipelineRuntime(init, io = {}) {
   async function probeHttp(tools, hostInfo, port, path, signal) {
     const url = `http://127.0.0.1:${port}${path}`
     if (hostInfo.host === 'local') {
-      return (io.fetch ?? fetch)(url, {
+      return fetchImpl(url, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
       }).then(
         (response) => {
@@ -528,7 +611,9 @@ export function startPipelineRuntime(init, io = {}) {
       container,
       containerId,
       host: hostInfo.host,
+      bind: env.bind,
       port: env.port,
+      containerPort: env.containerPort,
       url,
       healthPath: env.healthPath,
       state: 'running',
@@ -637,6 +722,34 @@ export function startPipelineRuntime(init, io = {}) {
     throw new Error(`不支持的 Shell 类型：${requested}`)
   }
 
+  function allowedRoots(runCtx) {
+    const roots = [runCtx.workspace]
+    const source = runCtx.compiled?.pipeline?.source
+    if (source?.kind === 'local' && source.directory) roots.push(resolve(source.directory))
+    return roots
+  }
+
+  async function resolveNodePath(runCtx, raw, label) {
+    const resolved = isAbsolute(raw) ? resolve(raw) : resolve(runCtx.workspace, raw)
+    if (!existsSync(resolved)) throw new Error(`${label}不存在：${resolved}`)
+    let real
+    try {
+      real = await realpath(resolved)
+    } catch {
+      throw new Error(`${label}不存在：${resolved}`)
+    }
+    for (const root of allowedRoots(runCtx)) {
+      let realRoot
+      try {
+        realRoot = await realpath(root)
+      } catch {
+        continue
+      }
+      if (real === realRoot || within(realRoot, real)) return real
+    }
+    throw new Error(`${label}必须位于运行工作区或本地代码来源目录内：${resolved}`)
+  }
+
   async function executeLocalScript({
     runCtx,
     rec,
@@ -674,6 +787,7 @@ export function startPipelineRuntime(init, io = {}) {
       const session = await runCtx.tools.openSession(runner)
       const workdirRaw = render(def.params.workdir ?? '', scope, '工作目录').trim()
       if (/[\r\n\0]/u.test(workdirRaw)) throw new Error('Runner 工作目录不能包含换行符')
+      if (workdirRaw.split(/[\\/]/u).includes('..')) throw new Error('Runner 工作目录不能包含 ..')
       const remoteWorkdir = runnerWorkdir(runner, workdirRaw)
       const env = envForNode(runCtx, rec, { AGH_WORKSPACE: remoteWorkdir, AGH_WORKDIR: remoteWorkdir })
       const exports = Object.entries(env)
@@ -700,9 +814,8 @@ export function startPipelineRuntime(init, io = {}) {
     if (def.type === 'script') {
       const script = render(params.script, scope, '脚本')
       if (!script.trim()) throw new Error('脚本内容为空')
-      const cwdRaw = render(params.cwd ?? '', scope, '工作目录').trim()
-      const cwd = cwdRaw ? resolve(runCtx.workspace, cwdRaw) : runCtx.workspace
-      if (!existsSync(cwd)) throw new Error(`工作目录不存在：${cwd}`)
+      const cwdRaw = render(params.cwd ?? '', scope, '工作目录').trim() || '.'
+      const cwd = await resolveNodePath(runCtx, cwdRaw, '工作目录')
       const result = await runLocalShell(runCtx, rec, script, params.shell, cwd, attemptSignal)
       if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
       if (result.code !== 0) throw new Error(`命令执行失败（退出码 ${result.code}）`)
@@ -712,8 +825,7 @@ export function startPipelineRuntime(init, io = {}) {
       const mode = params.mode || 'commands'
       const projectDirRaw = render(params.projectDir ?? '', scope, '项目目录').trim()
       if (!projectDirRaw) throw new Error('请填写本机 Docker 的项目目录')
-      const projectDir = resolve(runCtx.workspace, projectDirRaw)
-      if (!existsSync(projectDir)) throw new Error(`项目目录不存在：${projectDir}`)
+      const projectDir = await resolveNodePath(runCtx, projectDirRaw, '项目目录')
       await runCtx.tools.ensureDocker()
       if (mode === 'commands') {
         const script = render(params.commands, scope, '命令脚本')
@@ -724,7 +836,14 @@ export function startPipelineRuntime(init, io = {}) {
           .filter((line) => line && !line.startsWith('#'))
         for (const line of lines) {
           appendLog(runCtx, rec, `$ ${line}`, { immediate: true })
-          const result = await runLocalShell(runCtx, rec, line, 'auto', projectDir, attemptSignal)
+          const args = parseDockerCommand(line)
+          const result = await runCtx.tools.localDocker(args, {
+            signal: attemptSignal,
+            cwd: projectDir,
+            timeoutMs: 0,
+          })
+          if (result.stdout) appendLog(runCtx, rec, result.stdout)
+          if (result.stderr) appendLog(runCtx, rec, result.stderr)
           if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
           if (result.code !== 0) throw new Error(`Docker 命令执行失败（退出码 ${result.code}）：${line.slice(0, 120)}`)
         }
@@ -735,10 +854,13 @@ export function startPipelineRuntime(init, io = {}) {
         const dockerfileRel = render(params.dockerfile || 'Dockerfile', scope, 'Dockerfile').trim() || 'Dockerfile'
         const contextPath = resolve(projectDir, contextRel)
         const dockerfilePath = resolve(projectDir, dockerfileRel)
-        if (!within(projectDir, contextPath)) throw new Error('构建上下文必须位于项目目录内')
-        if (!within(projectDir, dockerfilePath)) throw new Error('Dockerfile 必须位于项目目录内')
+        if (!(await realWithin(projectDir, contextPath))) throw new Error('构建上下文必须位于项目目录内')
+        if (!(await realWithin(projectDir, dockerfilePath))) throw new Error('Dockerfile 必须位于项目目录内')
         const imageName = render(params.imageName || 'app', scope, '镜像名称').trim()
         const tag = render(params.tag || 'latest', scope, '镜像标签').trim() || 'latest'
+        if (!imageNamePattern.test(imageName))
+          throw new Error('镜像名称格式无效，例如 app 或 localhost:5000/app')
+        if (!tagPattern.test(tag)) throw new Error('镜像标签格式无效')
         const image = `${imageName}:${tag}`
         const result = await runCtx.tools.localDocker(
           ['build', '-t', image, '--file', dockerfilePath, contextPath],
@@ -757,8 +879,11 @@ export function startPipelineRuntime(init, io = {}) {
         const sourceRaw = render(params.sourceImage ?? '', scope, '源镜像').trim()
         const source = sourceRaw || upstreamImage(runCtx, def)
         if (!source) throw new Error('未指定源镜像，且上游节点没有输出镜像')
+        if (!imageRefPattern.test(source) || /[\r\n]/u.test(source)) throw new Error('源镜像地址格式无效')
         const target = render(params.targetImage ?? '', scope, '目标镜像').trim()
         if (!target) throw new Error('请填写目标镜像地址')
+        if (!imageRefPattern.test(target) || /[\r\n]/u.test(target))
+          throw new Error('目标镜像地址格式无效，例如 registry/app:latest')
         const tagged = await runCtx.tools.localDocker(['tag', source, target], { signal: attemptSignal, timeoutMs: 60_000 })
         if (tagged.code !== 0) throw new Error(`镜像打标失败：${outputTail(tagged).slice(-300)}`)
         appendLog(runCtx, rec, `docker tag ${source} ${target}`)
@@ -803,6 +928,8 @@ export function startPipelineRuntime(init, io = {}) {
       const imageRaw = render(params.image ?? '', scope, '部署镜像').trim()
       const image = imageRaw || upstreamImage(runCtx, def)
       if (!image) throw new Error('未指定部署镜像，且上游节点没有输出镜像')
+      if (!imageRefPattern.test(image) || /[\r\n]/u.test(image))
+        throw new Error('部署镜像地址格式无效，例如 registry/app:latest')
       const deployment = await withLock(environmentLocks, env.id, () =>
         deployImage({
           tools: runCtx.tools,
@@ -834,23 +961,27 @@ export function startPipelineRuntime(init, io = {}) {
         throw new Error(`不支持的请求方法：${method}`)
       const url = render(params.url ?? '', scope, '请求地址').trim()
       if (!url) throw new Error('请填写请求地址')
-      requireHttpUrl(url, '请求地址')
+      await assertPublicHttpUrl(url, '请求地址', { lookupHost: io.lookupHost })
       const headers = parseHeaderText(render(params.headers ?? '', scope, '请求头'))
       const body = render(params.body ?? '', scope, '请求体')
       const maskedUrl = maskSecrets(url, runCtx.secrets)
       appendLog(runCtx, rec, `${method} ${maskedUrl}`, { immediate: true })
       let response
       try {
-        response = await fetch(url, {
+        response = await fetchImpl(url, {
           method,
           headers,
           signal: attemptSignal,
-          redirect: 'follow',
+          redirect: 'manual',
           ...(body && !['GET', 'HEAD'].includes(method) ? { body } : {}),
         })
       } catch (error) {
         if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
         throw new Error(`HTTP 请求失败：${errorText(error)}`)
+      }
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => {})
+        throw new Error(`HTTP 请求返回重定向（${response.status}），出于安全考虑不自动跟随，请填写最终地址`)
       }
       const text = await readLimitedResponse(response)
       const maskedBody = maskSecrets(text, runCtx.secrets)
@@ -865,7 +996,11 @@ export function startPipelineRuntime(init, io = {}) {
     if (def.type === 'feishu') {
       const webhook = render(params.webhook ?? '', scope, 'Webhook 地址').trim()
       if (!webhook) throw new Error('请填写飞书机器人 Webhook 地址')
-      requireHttpUrl(webhook, 'Webhook 地址')
+      const parsedWebhook = await assertPublicHttpUrl(webhook, 'Webhook 地址', {
+        allowedHosts: FEISHU_WEBHOOK_HOSTS,
+        lookupHost: io.lookupHost,
+      })
+      if (parsedWebhook.protocol !== 'https:') throw new Error('Webhook 地址必须使用 HTTPS')
       const msgType = (String(render(params.msgType ?? 'text', scope, '消息类型')).trim() || 'text').toLowerCase()
       if (!['text', 'post'].includes(msgType)) throw new Error(`不支持的消息类型：${msgType}`)
       const message = render(params.message ?? '', scope, '消息内容').trim()
@@ -896,15 +1031,20 @@ export function startPipelineRuntime(init, io = {}) {
       appendLog(runCtx, rec, `发送飞书机器人消息（${msgType === 'post' ? '富文本' : '纯文本'}）`, { immediate: true })
       let response
       try {
-        response = await fetch(webhook, {
+        response = await fetchImpl(webhook, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
           body: JSON.stringify(payload),
           signal: attemptSignal,
+          redirect: 'manual',
         })
       } catch (error) {
         if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
         throw new Error(`发送飞书消息失败：${errorText(error)}`)
+      }
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => {})
+        throw new Error(`发送飞书消息失败（HTTP ${response.status}），不自动跟随重定向`)
       }
       const text = await readLimitedResponse(response, 8192)
       const maskedResponse = maskSecrets(text, runCtx.secrets)
@@ -1299,9 +1439,16 @@ export function startPipelineRuntime(init, io = {}) {
     const storedVariables = []
     const secrets = []
     for (const variable of compiled.pipeline.variables) {
-      const value = Object.hasOwn(provided, variable.name)
-        ? String(provided[variable.name] ?? '')
-        : String(variable.value ?? '')
+      const rawProvided = Object.hasOwn(provided, variable.name) ? provided[variable.name] : undefined
+      // 密钥变量在页面/工具里以脱敏占位或空值提交时，沿用流水线中保存的真实默认值。
+      const useStored =
+        variable.secret &&
+        (rawProvided === undefined || rawProvided === null || rawProvided === '' || rawProvided === SECRET_MASK)
+      const value = useStored
+        ? String(variable.value ?? '')
+        : rawProvided !== undefined && rawProvided !== null
+          ? String(rawProvided)
+          : String(variable.value ?? '')
       runtimeVars[variable.name] = value
       storedVariables.push({ name: variable.name, secret: Boolean(variable.secret), value: variable.secret ? '***' : value })
       if (variable.secret && value) secrets.push(value)
@@ -1327,7 +1474,8 @@ export function startPipelineRuntime(init, io = {}) {
         stageIndex: def.stageIndex,
         stageName: def.stageName,
         dependsOn: def.dependsOn,
-        params: def.params,
+        // 运行快照可能被页面与工具读取，节点参数中的 webhook / 签名密钥 / 敏感请求头必须脱敏。
+        params: maskNodeParams(def.type, def.params),
         state: 'pending',
         attempts: 0,
         log: '',
@@ -1399,6 +1547,32 @@ export function startPipelineRuntime(init, io = {}) {
     return { runId: id }
   }
 
+
+  // 内联部署节点与已删除预设环境的部署记录没有 pl.environments 记录，运维操作按记录中保存的配置回退。
+  function resolveDeploymentEnvironment(environmentId, record) {
+    const preset = readEnvironments(store).find((item) => item.id === environmentId)
+    if (preset) return preset
+    if (!record) return null
+    const port = Number(record.port)
+    const containerPort = Number(record.containerPort)
+    return {
+      id: environmentId,
+      name: record.environmentName ?? '内联部署服务',
+      host: record.host ?? 'local',
+      bind: ['127.0.0.1', '0.0.0.0'].includes(record.bind) ? record.bind : '127.0.0.1',
+      port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 18080,
+      containerPort:
+        Number.isInteger(containerPort) && containerPort >= 1 && containerPort <= 65535
+          ? containerPort
+          : Number.isInteger(port) && port >= 1 && port <= 65535
+            ? port
+            : 8080,
+      url: record.url ?? '',
+      healthPath: record.healthPath ?? '',
+      historyLimit: 20,
+    }
+  }
+
   init.assertCurrent()
   init.ready()
 
@@ -1465,8 +1639,7 @@ export function startPipelineRuntime(init, io = {}) {
         try {
           for (const envId of ids) {
             const record = readDeployment(store, envId)
-            const env = environments.find((item) => item.id === envId)
-            if (!record?.container || !env) continue
+            if (!record?.container) continue
             try {
               const hostInfo = await resolveHost(tools, runners, record.host)
               const state = await hostDocker(
@@ -1495,7 +1668,7 @@ export function startPipelineRuntime(init, io = {}) {
       for (const envId of ids) {
         const record = readDeployment(store, envId)
         if (!record?.container) continue
-        const env = environments.find((item) => item.id === envId)
+        const env = resolveDeploymentEnvironment(envId, record)
         rows.push({
           environmentId: envId,
           deploymentId: record.deploymentId,
@@ -1503,7 +1676,7 @@ export function startPipelineRuntime(init, io = {}) {
           container: record.container,
           url: record.url ?? '',
           state: record.state ?? 'running',
-          environmentName: record.environmentName ?? env?.name ?? '已删除的部署环境',
+          environmentName: record.environmentName ?? env?.name ?? '内联部署服务',
           pipelineName: record.pipelineName ?? '',
           pipelineId: record.pipelineId,
           runId: record.runId,
@@ -1525,7 +1698,7 @@ export function startPipelineRuntime(init, io = {}) {
         const record = readDeployment(store, environmentId)
         if (!record) throw new Error('该部署环境当前没有已部署的服务')
         if ((record.state ?? 'running') === 'stopped') return { ok: false, error: '该服务已处于停止状态' }
-        const env = readEnvironments(store).find((item) => item.id === environmentId)
+        const env = resolveDeploymentEnvironment(environmentId, record)
         const runners = readRunners(store)
         const tools = createHostTools(AbortSignal.any([init.signal, signal ?? new AbortController().signal]))
         try {
@@ -1534,7 +1707,12 @@ export function startPipelineRuntime(init, io = {}) {
             timeoutMs: 35_000,
           })
           if (result.code !== 0) throw new Error(`停止容器失败：${outputTail(result).slice(-300)}`)
-          const next = { ...record, state: 'stopped', stoppedAt: new Date().toISOString(), environmentName: env?.name }
+          const next = {
+            ...record,
+            state: 'stopped',
+            stoppedAt: new Date().toISOString(),
+            environmentName: env?.name ?? record.environmentName ?? '内联部署服务',
+          }
           writeDeployment(store, environmentId, next)
           return { ok: true, deployment: { ...next, environmentId } }
         } finally {
@@ -1551,7 +1729,7 @@ export function startPipelineRuntime(init, io = {}) {
         const record = readDeployment(store, environmentId)
         if (!record) throw new Error('该部署环境当前没有已部署的服务')
         if ((record.state ?? 'running') === 'running') return { ok: false, error: '该服务正在运行中' }
-        const env = readEnvironments(store).find((item) => item.id === environmentId)
+        const env = resolveDeploymentEnvironment(environmentId, record)
         const runners = readRunners(store)
         const tools = createHostTools(AbortSignal.any([init.signal, signal ?? new AbortController().signal]))
         try {
@@ -1570,7 +1748,12 @@ export function startPipelineRuntime(init, io = {}) {
             const ready = await waitHealthy(tools, hostInfo, record.container, env, signal ?? AbortSignal.timeout(12_000))
             if (!ready) throw new Error('容器已启动，但未在等待时间内通过健康检查')
           }
-          const next = { ...record, state: 'running', startedAt: new Date().toISOString(), environmentName: env?.name }
+          const next = {
+            ...record,
+            state: 'running',
+            startedAt: new Date().toISOString(),
+            environmentName: env?.name ?? record.environmentName ?? '内联部署服务',
+          }
           writeDeployment(store, environmentId, next)
           return { ok: true, deployment: { ...next, environmentId } }
         } finally {
@@ -1614,7 +1797,8 @@ export function startPipelineRuntime(init, io = {}) {
         if (!item) throw new Error('部署历史中找不到该版本')
         const image = item.imageRef ?? item.image
         if (!image) throw new Error('该历史记录缺少镜像引用，无法回滚')
-        const env = readEnvironments(store).find((row) => row.id === environmentId)
+        const currentRecord = readDeployment(store, environmentId)
+        const env = resolveDeploymentEnvironment(environmentId, currentRecord ?? item)
         if (!env) throw new Error('部署环境不存在或已删除')
         const runners = readRunners(store)
         const tools = createHostTools(AbortSignal.any([init.signal, signal ?? new AbortController().signal]))
@@ -1652,7 +1836,7 @@ export function startPipelineRuntime(init, io = {}) {
       try {
         const record = readDeployment(store, environmentId)
         if (!record) throw new Error('该部署环境当前没有已部署的服务')
-        const env = readEnvironments(store).find((row) => row.id === environmentId)
+        const env = resolveDeploymentEnvironment(environmentId, record)
         const runners = readRunners(store)
         const tools = createHostTools(AbortSignal.any([init.signal, signal ?? new AbortController().signal]))
         const started = Date.now()
@@ -1689,10 +1873,12 @@ export function startPipelineRuntime(init, io = {}) {
               }
             }
             let http = null
-            if (env?.healthPath && info.running) {
+            const healthPath = env?.healthPath || record.healthPath
+            if (healthPath && info.running) {
               const httpStarted = Date.now()
-              const ok = await probeHttp(tools, hostInfo, record.port ?? env.port, env.healthPath, AbortSignal.timeout(4000))
-              http = { path: env.healthPath, port: record.port ?? env.port, ok, durationMs: Date.now() - httpStarted }
+              const healthPort = record.port ?? env.port
+              const ok = await probeHttp(tools, hostInfo, healthPort, healthPath, AbortSignal.timeout(4000))
+              http = { path: healthPath, port: healthPort, ok, durationMs: Date.now() - httpStarted }
             }
             const state = !info.exists ? 'missing' : info.running ? 'running' : 'stopped'
             const resultState = state === 'running' && (!http || http.ok) ? 'healthy' : 'unhealthy'

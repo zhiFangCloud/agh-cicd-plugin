@@ -1,4 +1,4 @@
-import { createRequire as __aghCreateRequire } from 'node:module'; var require = __aghCreateRequire(import.meta.url);
+import { createRequire as __aghCicdCreateRequire } from 'node:module'; var require = __aghCicdCreateRequire(import.meta.url);
 const removalBlocked = (references) => `\u6b64\u9879\u6b63\u5728\u88ab\u4f7f\u7528\uff1a${references.join("\u3001")}`;
 const workflowReferences = () => [];
 var __create = Object.create;
@@ -23108,6 +23108,11 @@ var Ssh2Transport = class {
   }
 };
 function makeSession(client, fingerprint, jumpFingerprint, jumpClient) {
+  const MAX_EXEC_OUTPUT_CHARS = 1e6;
+  const appendBounded = (current, text) => {
+    const next = current + text;
+    return next.length > MAX_EXEC_OUTPUT_CHARS ? next.slice(-MAX_EXEC_OUTPUT_CHARS) : next;
+  };
   const exec = (command, options = {}) => new Promise((resolve2) => {
     let settled = false;
     let stdout = "";
@@ -23140,12 +23145,12 @@ function makeSession(client, fingerprint, jumpFingerprint, jumpClient) {
       channelRef = channel;
       channel.on("data", (data) => {
         const text = data.toString();
-        stdout += text;
+        stdout = appendBounded(stdout, text);
         options.onData?.(text);
       });
       channel.stderr.on("data", (data) => {
         const text = data.toString();
-        stderr += text;
+        stderr = appendBounded(stderr, text);
         options.onData?.(text);
       });
       channel.on("close", (code, signal) => {

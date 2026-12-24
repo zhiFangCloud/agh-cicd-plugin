@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { localCommand } from '../src/pipeline-exec.mjs'
+import { localCommand, safeHostEnvironment } from '../src/pipeline-exec.mjs'
 import { startPipelineRuntime } from '../src/pipeline-engine.mjs'
-import { ensureSchema, savePipeline, storeKeys } from '../src/pipeline-store.mjs'
+import { ensureSchema, readDeploymentHistory, savePipeline, storeKeys, writeDeployment } from '../src/pipeline-store.mjs'
 
 function memoryStore() {
   const map = new Map()
@@ -29,6 +29,9 @@ function mockDocker() {
     if (line.includes('version')) return ok('27.0.1')
     if (line.includes('image inspect')) return ok(`sha256:${'a'.repeat(64)}`)
     if (line.includes('container inspect') && args.includes('{{.State.Running}}')) return ok('true')
+    if (line.includes('container inspect') && args.some((arg) => arg.includes('{{.State.Status}}|')))
+      return ok('running|true|2026-01-01T00:00:00Z|0|0|false')
+    if (line.includes('container inspect') && args.includes('{{.State.Status}}')) return ok('running')
     if (line.includes(' container rm')) return ok('')
     if (args.includes('run')) return ok('container-id')
     if (args.includes('build')) return ok('Successfully built image')
@@ -40,7 +43,7 @@ function mockDocker() {
   return { calls, localCommand }
 }
 
-function createRuntime(localCommand) {
+function createRuntime(localCommand, ioOverrides = {}) {
   const store = memoryStore()
   ensureSchema(store)
   const controller = new AbortController()
@@ -55,10 +58,15 @@ function createRuntime(localCommand) {
       assertCurrent() {},
       ready() {},
     },
-    { localCommand, resolveDockerBinary: async () => 'docker' },
+    { localCommand, resolveDockerBinary: async () => 'docker', ...ioOverrides },
   )
   return { store, runtime, shutdown: () => shutdown?.() }
 }
+
+const basePipeline = (nodes) => ({
+  name: `docker-test-${Math.random().toString(36).slice(2, 8)}`,
+  stages: [{ name: '主流程', nodes }],
+})
 
 async function waitRun(store, runId) {
   const start = Date.now()
@@ -83,7 +91,7 @@ test('docker 节点：构建输出镜像，推送节点复用上游镜像', asyn
             id: 'build',
             name: '构建',
             type: 'docker',
-            params: { mode: 'build', projectDir: process.cwd(), imageName: 'web-app', tag: 'v1', context: '.', dockerfile: 'Dockerfile' },
+            params: { mode: 'build', projectDir: '.', imageName: 'web-app', tag: 'v1', context: '.', dockerfile: 'Dockerfile' },
           },
         ],
       },
@@ -94,7 +102,7 @@ test('docker 节点：构建输出镜像，推送节点复用上游镜像', asyn
             id: 'push',
             name: '推送',
             type: 'docker',
-            params: { mode: 'push', projectDir: process.cwd(), sourceImage: '', targetImage: 'localhost:5000/web-app:v1' },
+            params: { mode: 'push', projectDir: '.', sourceImage: '', targetImage: 'localhost:5000/web-app:v1' },
           },
         ],
       },
@@ -124,7 +132,7 @@ test('docker 自定义命令与 deploy 节点部署到本地环境并记录历�
             id: 'cmd',
             name: 'docker 命令',
             type: 'docker',
-            params: { mode: 'commands', projectDir: process.cwd(), commands: 'docker ps' },
+            params: { mode: 'commands', projectDir: '.', commands: 'docker ps' },
           },
         ],
       },
@@ -174,4 +182,100 @@ test('本机命令环境剔除被序列化成 undefined 的环境变量', async 
     timeoutMs: 15_000,
   })
   assert.equal(kept.stdout, 'yes')
+})
+
+
+test('内联 deploy 节点在缺少预设环境时支持刷新、停止、启动、健康检查与回滚', async () => {
+  const { localCommand } = mockDocker()
+  const fetchOk = async () => ({ ok: true, status: 200, body: { cancel: async () => {} } })
+  const { store, runtime } = createRuntime(localCommand, { fetch: fetchOk })
+  const pipeline = savePipeline(store, {
+    name: 'inline-ops',
+    stages: [
+      {
+        name: '部署',
+        nodes: [
+          {
+            id: 'release',
+            name: '线上服务',
+            type: 'deploy',
+            params: { host: 'local', name: '线上服务', bind: '127.0.0.1', port: 18081, containerPort: 8080, image: 'web-app:v2', healthPath: '' },
+          },
+        ],
+      },
+    ],
+  })
+  const { runId } = runtime.start(pipeline.id)
+  const run = await waitRun(store, runId)
+  assert.equal(run.state, 'succeeded')
+  const envId = `node:${pipeline.id}:release`
+  const initial = store.get(storeKeys.deployment(envId))
+  assert.equal(initial.bind, '127.0.0.1')
+  assert.equal(initial.containerPort, 8080)
+  assert.equal(initial.environmentName, '线上服务')
+
+  const stopped = await runtime.stopDeployment(envId)
+  assert.equal(stopped.ok, true, stopped.error)
+  assert.equal(store.get(storeKeys.deployment(envId)).state, 'stopped')
+  assert.equal(store.get(storeKeys.deployment(envId)).environmentName, '线上服务')
+
+  // refresh 不能跳过内联部署记录；模拟容器仍在运行，状态应刷新回 running。
+  const rows = await runtime.deployments(true)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].environmentName, '线上服务')
+  assert.equal(rows[0].state, 'running')
+
+  await runtime.stopDeployment(envId)
+  const started = await runtime.startDeployment(envId)
+  assert.equal(started.ok, true, started.error)
+  assert.equal(started.deployment.environmentName, '线上服务')
+  assert.equal(Object.values(store.get(storeKeys.deployment(envId))).some((value) => value === undefined), false)
+
+  // 健康检查按部署记录中保存的 healthPath 回退执行，而不是跳过 HTTP 探测。
+  writeDeployment(store, envId, { ...store.get(storeKeys.deployment(envId)), healthPath: '/health' })
+  const health = await runtime.healthCheck(envId)
+  assert.equal(health.ok, true, health.error)
+  assert.equal(health.check.result, 'healthy')
+  assert.equal(health.check.http?.path, '/health')
+
+  const history = readDeploymentHistory(store, envId)
+  const rolled = await runtime.rollback(envId, history.items[0].deploymentId)
+  assert.equal(rolled.ok, true, rolled.error)
+  assert.equal(rolled.deployment.port, 18081)
+  assert.equal(store.get(storeKeys.deployment(envId)).environmentName, '线上服务')
+})
+
+test('Docker 自定义命令拒绝非 docker 语法与远程连接参数', async () => {
+  const { localCommand } = mockDocker()
+  const { store, runtime } = createRuntime(localCommand)
+  for (const [commands, pattern] of [
+    ['docker ps; echo hacked', /仅支持直接填写 docker 子命令/],
+    ['bash -c "id"', /必须以 docker 开头/],
+    ['docker --context other ps', /不能指定远程 Docker 地址/],
+  ]) {
+    const pipeline = savePipeline(
+      store,
+      basePipeline([{ id: 'cmd', name: '命令', type: 'docker', params: { mode: 'commands', projectDir: '.', commands } }]),
+    )
+    const run = await waitRun(store, runtime.start(pipeline.id).runId)
+    assert.equal(run.state, 'failed')
+    assert.match(run.nodes[0].error, pattern)
+  }
+})
+
+test('子进程环境变量白名单剥离宿主敏感变量', async () => {
+  const env = safeHostEnvironment({
+    PATH: '/usr/bin',
+    DOCKER_HOST: 'npipe:////./pipe/docker_engine',
+    OPENAI_API_KEY: 'host-model-key',
+    AGH_SESSION_TOKEN: 'host-token',
+    AWS_SECRET_ACCESS_KEY: 'host-aws-secret',
+    HOME: '/home/user',
+  })
+  assert.equal(env.PATH, '/usr/bin')
+  assert.equal(env.DOCKER_HOST, 'npipe:////./pipe/docker_engine')
+  assert.equal(env.HOME, '/home/user')
+  assert.equal(env.OPENAI_API_KEY, undefined)
+  assert.equal(env.AGH_SESSION_TOKEN, undefined)
+  assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined)
 })

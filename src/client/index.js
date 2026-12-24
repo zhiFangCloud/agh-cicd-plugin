@@ -66,6 +66,8 @@ const APPROVAL_LABEL = {
   cancelled: '已取消',
 }
 const NODE_TYPE_LABEL = Object.fromEntries(NODE_TYPES.map((type) => [type, NODE_DEFINITIONS[type].label]))
+const RUN_TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'unknown'])
+const isRunActive = (state) => !state || !RUN_TERMINAL_STATES.has(state)
 
 function StateTag({ state }) {
   return h(Tag, { tone: STATE_TONE[state] ?? 'warn' }, STATE_LABEL[state] ?? state ?? '未知')
@@ -849,24 +851,23 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
   const pipelines = snapshot?.pipelines ?? []
   const latestRuns = latestRunMap(snapshot?.runHistory)
 
-  useEffect(() => {
-    if (draft) return undefined
-    const timer = setInterval(() => void refreshState(), 4000)
-    return () => clearInterval(timer)
-  }, [draft, refreshState])
-
   const clearMessages = () => {
     setError('')
     setNotice('')
   }
 
-  const selectPipeline = (pipeline) => {
-    setDraft(clone(pipeline))
-    setDetailTab('basic')
-    setActiveNodeId(null)
-    setDirty(false)
-    setValidation(null)
+  const selectPipeline = async (pipeline) => {
     clearMessages()
+    try {
+      const out = await queryService(services, 'pipeline.get', { id: pipeline.id })
+      setDraft(clone(out.pipeline))
+      setDetailTab('basic')
+      setActiveNodeId(null)
+      setDirty(false)
+      setValidation(null)
+    } catch (failure) {
+      setError(errorText(failure))
+    }
   }
 
   const startNew = () => {
@@ -916,7 +917,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
       setDraft(clone(out.pipeline))
       setDirty(false)
       setValidation(null)
-      await refreshState()
+      void refreshState()
     }, '流水线已保存')
 
   const remove = () =>
@@ -938,8 +939,8 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
     if ((pipeline.variables ?? []).length === 0) {
       void work(async () => {
         const out = await mutateService(services, 'pipeline.run', { pipelineId: pipeline.id, variables: {} })
-        await refreshState()
         if (out.runId) onOpenRun?.(out.runId)
+        void refreshState()
       }, `已触发运行：${pipeline.name}`)
       return
     }
@@ -957,8 +958,8 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         variables: runTarget.values,
       })
       setRunTarget(null)
-      await refreshState()
       if (out.runId) onOpenRun?.(out.runId)
+      void refreshState()
     }, `已触发运行`)
 
   const runFromEditor = async () => {
@@ -972,13 +973,13 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
       setDraft(clone(saved))
       setDirty(false)
       setValidation(null)
-      await refreshState()
+      void refreshState()
       const variables = saved.variables ?? []
       if (!variables.length) {
         const started = await mutateService(services, 'pipeline.run', { pipelineId: saved.id, variables: {} })
-        await refreshState()
         if (started.runId) onOpenRun?.(started.runId)
         else setNotice(`已保存并运行：${saved.name}`)
+        void refreshState()
       } else {
         setRunTarget({
           pipeline: saved,
@@ -1755,22 +1756,31 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
   useEffect(() => {
     if (!runId) return undefined
     let alive = true
+    let timer
     setRun(null)
     setError('')
     setSelectedNodeId(null)
+    const schedule = (delay) => {
+      if (alive) timer = setTimeout(tick, delay)
+    }
     const tick = async () => {
       try {
         const out = await queryService(services, 'run.status', { runId })
-        if (alive) setRun(out.run)
+        if (!alive) return
+        setRun(out.run)
+        setError('')
+        // 上一个请求完成后再安排下一次，避免请求慢时叠加排队；运行结束后停止轮询。
+        if (isRunActive(out.run?.state)) schedule(1200)
       } catch (failure) {
-        if (alive) setError(errorText(failure))
+        if (!alive) return
+        setError(errorText(failure))
+        schedule(3000)
       }
     }
     void tick()
-    const timer = setInterval(tick, 1500)
     return () => {
       alive = false
-      clearInterval(timer)
+      clearTimeout(timer)
     }
   }, [services, runId])
 
@@ -1975,7 +1985,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
     setError('')
     try {
       await mutateService(services, 'run.cancel', { runId })
-      await refreshState()
+      void refreshState()
     } catch (failure) {
       setError(errorText(failure))
       throw failure
@@ -2007,6 +2017,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
               setNotice('')
               setError('')
               setSelectedRunId(null)
+              void refreshState()
             },
           },
           '返回列表',
@@ -2189,7 +2200,7 @@ function runnerToForm(runner) {
     password: '',
     workdir: runner?.workdir ?? '/tmp/agh-runner',
     fingerprint: runner?.hasFingerprint ? '__saved__' : '',
-    jumpFingerprint: runner?.jump ? '__saved__' : '',
+    jumpFingerprint: runner?.jump?.verified ? '__saved__' : '',
     useJump: Boolean(runner?.jump),
     jumpHost: runner?.jump?.host ?? '',
     jumpPort: runner?.jump?.port ?? 22,
@@ -2543,11 +2554,22 @@ function PipelineStudio({ services, binding }) {
     }
   }, [refreshState])
 
+  const hasActiveRun = (snapshot?.runHistory ?? []).some((item) => isRunActive(item.state))
+  const pollingList = hasActiveRun && !(tab === 'runs' && selectedRunId)
   useEffect(() => {
-    if (tab !== 'runs') return undefined
-    const timer = setInterval(() => void refreshState(), 3500)
-    return () => clearInterval(timer)
-  }, [tab, refreshState])
+    if (!pollingList) return undefined
+    let alive = true
+    let timer
+    const tick = async () => {
+      await refreshState()
+      if (alive) timer = setTimeout(tick, 4000)
+    }
+    timer = setTimeout(tick, 4000)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [pollingList, refreshState])
 
   useEffect(() => {
     // 绑定变化时重置页面状态，避免不同 profile 混用草稿。
@@ -2586,6 +2608,7 @@ function PipelineStudio({ services, binding }) {
         onChange: (key) => {
           setTab(key)
           if (key !== 'runs') setSelectedRunId(null)
+          if (key !== 'runs' || !selectedRunId) void refreshState()
         },
         items: [
           {
@@ -2601,7 +2624,6 @@ function PipelineStudio({ services, binding }) {
                     onOpenRun: (runId) => {
                       setSelectedRunId(runId)
                       setTab('runs')
-                      void refreshState()
                     },
                   })
                 : null,

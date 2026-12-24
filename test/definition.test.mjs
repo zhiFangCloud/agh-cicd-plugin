@@ -256,8 +256,8 @@ test('校验代码来源配置', () => {
   assert.deepEqual(compilePipeline(ok, resources).errors, [])
 })
 
-test('页面调用的 effect 服务无需审批，避免页面操作弹审批', () => {
+test('effect 服务必须声明 requiresApproval always', () => {
   const effects = PIPELINE_SERVICES.filter((item) => item.kind === 'effect')
   assert.ok(effects.length > 0)
-  for (const item of effects) assert.equal(item.effectPolicy.requiresApproval, 'never', item.name)
+  for (const item of effects) assert.equal(item.effectPolicy.requiresApproval, 'always', item.name)
 })

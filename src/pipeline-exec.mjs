@@ -27,6 +27,87 @@ export function maskSecrets(text, secrets = []) {
   return out
 }
 
+// 子进程只继承运行本机脚本/Docker 必需的系统与工具变量；宿主环境里的模型密钥、
+// 令牌等敏感变量（例如各种 *_API_KEY / *_TOKEN）不会透传给流水线子进程。
+export const HOST_ENV_ALLOWLIST = new Set(
+  [
+    'PATH',
+    'PATHEXT',
+    'SYSTEMROOT',
+    'SYSTEMDRIVE',
+    'COMSPEC',
+    'WINDIR',
+    'OS',
+    'PROCESSOR_ARCHITECTURE',
+    'PROCESSOR_IDENTIFIER',
+    'NUMBER_OF_PROCESSORS',
+    'COMPUTERNAME',
+    'USERNAME',
+    'USERDOMAIN',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'USERPROFILE',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'PROGRAMDATA',
+    'PROGRAMFILES',
+    'PROGRAMFILES(X86)',
+    'PROGRAMW6432',
+    'COMMONPROGRAMFILES',
+    'COMMONPROGRAMFILES(X86)',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'HOME',
+    'USER',
+    'LOGNAME',
+    'SHELL',
+    'LANG',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TZ',
+    'TERM',
+    'PSMODULEPATH',
+    'DOCKER_HOST',
+    'DOCKER_CONTEXT',
+    'DOCKER_CONFIG',
+    'DOCKER_TLS_VERIFY',
+    'DOCKER_CERT_PATH',
+    'DOCKER_BUILDKIT',
+    'DOCKER_DEFAULT_PLATFORM',
+    'BUILDX_BUILDER',
+    'SSH_AUTH_SOCK',
+    'GIT_SSH',
+    'GIT_SSH_COMMAND',
+    'GIT_TERMINAL_PROMPT',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'ALL_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'no_proxy',
+    'all_proxy',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'REQUESTS_CA_BUNDLE',
+    'CURL_CA_BUNDLE',
+    'AGH_TAR_BIN',
+    'GIT_ROOT',
+  ].map((name) => name.toUpperCase()),
+)
+
+export function safeHostEnvironment(base = process.env) {
+  const result = {}
+  for (const [name, value] of Object.entries(base ?? {})) {
+    if (!HOST_ENV_ALLOWLIST.has(name.toUpperCase())) continue
+    if (value === undefined || value === 'undefined') continue
+    result[name] = value
+  }
+  return result
+}
+
 export function localCommand(
   command,
   args,
@@ -34,7 +115,7 @@ export function localCommand(
 ) {
   return new Promise((resolveResult, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new Error('已取消'))
-    const environment = { ...process.env, ...env, GIT_TERMINAL_PROMPT: '0' }
+    const environment = { ...safeHostEnvironment(process.env), ...env, GIT_TERMINAL_PROMPT: '0' }
     for (const [name, value] of Object.entries(environment)) {
       // 某些宿主进程会把未定义变量序列化成字符串 "undefined"（曾导致 buildx 报 no builder "undefined" found）。
       if (value === undefined || value === 'undefined') delete environment[name]
@@ -180,4 +261,53 @@ export function shellQuote(value) {
 
 export function shellExport(name, value) {
   return `export ${name}=${shellQuote(String(value ?? ''))}`
+}
+
+// 解析本机 Docker 自定义命令：只允许直接填写 docker 子命令，不交给 shell 解释，
+// 拒绝管道/重定向/命令串联等任意 shell 语法与覆盖 Docker 连接目标的全局参数。
+export function parseDockerCommand(line) {
+  const text = String(line ?? '').trim()
+  if (!text) throw new Error('Docker 命令为空')
+  if (/[;&|<>`$()\r\n]/u.test(text))
+    throw new Error('Docker 命令仅支持直接填写 docker 子命令，不支持管道、重定向、命令串联或变量展开')
+  const tokens = []
+  let current = ''
+  let quote = ''
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = ''
+      else current += char
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (/\s/u.test(char)) {
+      if (current) {
+        tokens.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += char
+  }
+  if (quote) throw new Error('Docker 命令引号未闭合')
+  if (current) tokens.push(current)
+  if (tokens[0] !== 'docker') throw new Error('Docker 命令必须以 docker 开头，例如 docker build -t app:latest .')
+  const args = tokens.slice(1)
+  if (!args.length) throw new Error('请填写完整的 docker 子命令')
+  if (
+    args.some(
+      (arg) =>
+        ['-H', '--host', '-c', '--context', '--config'].includes(arg) ||
+        arg.startsWith('--host=') ||
+        arg.startsWith('--context=') ||
+        arg.startsWith('--config='),
+    )
+  )
+    throw new Error('Docker 命令不能指定远程 Docker 地址或自定义上下文')
+  if (args.some((arg) => /^--(?:tls|tlsverify)/u.test(arg)))
+    throw new Error('Docker 命令不能修改 TLS 连接配置')
+  return args
 }

@@ -11,14 +11,15 @@ import {
   deleteRunner,
   ensureSchema,
   getPipeline,
+  importLegacyResources,
   listPipelines,
+  maskPipeline,
   normalizeRunnerInput,
+  pipelineSummary,
   readEnvironments,
   readRunners,
   readRun,
-  requireStore,
   safeRunner,
-  setRuntimeStore,
   saveEnvironment,
   savePipeline,
   saveRunner,
@@ -137,23 +138,37 @@ async function testRunnerConnection(store, input, options = {}) {
 }
 
 export function registerPlugin(ctx) {
+  // 每个注册闭包只绑定当前 profile 的托管运行时存储，避免同进程多 profile 互相串读。
+  let runtimeStore = null
+  let legacyChecked = false
+  const storeOf = (context) => {
+    const store = runtimeStore ?? context?.store
+    if (!store) throw new Error('CI/CD 配置存储不可用')
+    if (runtimeStore && !legacyChecked && context?.store && context.store !== runtimeStore) {
+      legacyChecked = true
+      importLegacyResources(runtimeStore, context.store)
+    }
+    return store
+  }
+
   const runtime = ctx.profileRuntime.register({
     id: PIPELINE_RUNTIME_ID,
     configSchema: { type: 'object', properties: {}, additionalProperties: false },
     defaultConfig: {},
     async start(init) {
       ensureSchema(init.store)
-      setRuntimeStore(init.store)
+      runtimeStore = init.store
       return startPipelineRuntime(init)
     },
   })
 
   const operations = {
     async state(_input, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       const worker = await runtime.get()
       context.signal.throwIfAborted()
-      const pipelines = listPipelines(store)
+      // 列表只返回摘要与脱敏后的字段，避免超过输出上限以及明文暴露流水线密钥。
+      const pipelines = listPipelines(store).map(pipelineSummary)
       const environments = readEnvironments(store)
       const runners = readRunners(store).map(safeRunner)
       const deployments = await worker.deployments(false)
@@ -171,14 +186,14 @@ export function registerPlugin(ctx) {
       )
     },
     async 'pipeline.get'({ id }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       await runtime.get()
       const pipeline = getPipeline(store, id)
       if (!pipeline) throw new Error('流水线不存在或已被删除')
-      return { ok: true, pipeline }
+      return { ok: true, pipeline: maskPipeline(pipeline) }
     },
     async 'pipeline.validate'({ pipeline }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       await runtime.get()
       const compiled = compilePipeline(pipeline, {
         runners: readRunners(store),
@@ -187,7 +202,7 @@ export function registerPlugin(ctx) {
         ok: true,
         errors: compiled.errors,
         graph: compiled.graph,
-        pipeline: compiled.pipeline,
+        pipeline: maskPipeline(compiled.pipeline),
         nodes: compiled.nodes.map((node) => ({
           id: node.id,
           name: node.name,
@@ -197,7 +212,7 @@ export function registerPlugin(ctx) {
       }
     },
     async 'pipeline.save'({ pipeline }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       await runtime.get()
       if (typeof pipeline?.id === 'string' && pipeline.id) {
         const existing = getPipeline(store, pipeline.id)
@@ -205,10 +220,10 @@ export function registerPlugin(ctx) {
           return { ok: false, error: '流水线已在另一窗口修改，请重新加载后再保存' }
       }
       const saved = savePipeline(store, pipeline)
-      return { ok: true, pipeline: saved, errors: [] }
+      return { ok: true, pipeline: maskPipeline(saved), errors: [] }
     },
     async 'pipeline.delete'({ id }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       const worker = await runtime.get()
       const active = worker
         .activeRunIds()
@@ -225,7 +240,7 @@ export function registerPlugin(ctx) {
       return { ok: true, ...started }
     },
     async 'run.status'({ runId }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       const run = readRun(store, runId)
       if (!run) throw new Error('运行不存在或已被删除')
       return { ok: true, run }
@@ -244,65 +259,65 @@ export function registerPlugin(ctx) {
       return worker.approve(runId, approvalId, decision, note)
     },
     async 'runner.save'({ runner }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       const saved = saveRunner(store, runner)
       return { ok: true, runner: saved }
     },
     async 'runner.delete'({ id }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       deleteRunner(store, id)
       return { ok: true }
     },
     async 'runner.test'({ runner, expectedFingerprint, expectedJumpFingerprint }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       context.signal.throwIfAborted()
       const test = await testRunnerConnection(store, runner, { expectedFingerprint, expectedJumpFingerprint })
       return { ok: true, test }
     },
     async 'environment.save'({ environment }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       const saved = saveEnvironment(store, environment, { runners: readRunners(store) })
       return { ok: true, environment: saved }
     },
     async 'environment.delete'({ id }, context) {
-      const store = requireStore(context)
+      const store = storeOf(context)
       const worker = await runtime.get()
       deleteEnvironment(store, id, { activeEnvironmentIds: worker.activeEnvironmentIds() })
       return { ok: true }
     },
     async 'deployment.list'({ refresh }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       return { ok: true, deployments: await worker.deployments(Boolean(refresh)) }
     },
     async 'deployment.stop'({ environmentId }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       return worker.stopDeployment(environmentId, { signal: context.signal })
     },
     async 'deployment.start'({ environmentId }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       return worker.startDeployment(environmentId, { signal: context.signal })
     },
     async 'deployment.logs'({ environmentId, tail, since }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       const result = await worker.deploymentLogs(environmentId, { tail, since })
       return { ok: true, ...result }
     },
     async 'deployment.history'({ environmentId }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       return { ok: true, ...worker.deploymentHistory(environmentId) }
     },
     async 'deployment.rollback'({ environmentId, deploymentId }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       return worker.rollback(environmentId, deploymentId, { signal: context.signal })
     },
     async 'deployment.health'({ environmentId }, context) {
-      requireStore(context)
+      storeOf(context)
       const worker = await runtime.get()
       return worker.healthCheck(environmentId, { signal: context.signal })
     },

@@ -1,7 +1,7 @@
 import { Type } from '@sinclair/typebox'
 import { defineTool, readOnlyTool, toolError, writeTool } from '@agnes/plugin-runtime'
 import { compilePipeline, TERMINAL_RUN_STATES } from './pipeline-definition.mjs'
-import { safeRunner } from './pipeline-store.mjs'
+import { maskPipeline, safeRunner } from './pipeline-store.mjs'
 
 const AnyObject = Type.Object({}, { additionalProperties: true })
 // Host 用 isJsonValue 校验工具结果：structured 里出现 undefined 字段会被判为非法 ToolResult（E_ENVELOPE）。
@@ -27,6 +27,17 @@ function resolvePipeline(data, { pipelineId, name }) {
   return matches[0]
 }
 
+// 免审批的运行状态接口只返回安全摘要；节点原始 stdout/body 等完整输出统一走需审批的 cicd_run_logs。
+const BRIEF_OUTPUT_KEYS = ['image', 'url', 'host', 'port', 'container', 'status', 'ok']
+function briefOutputs(outputs) {
+  if (!outputs || typeof outputs !== 'object') return undefined
+  const picked = {}
+  for (const key of BRIEF_OUTPUT_KEYS) {
+    if (outputs[key] !== undefined) picked[key] = outputs[key]
+  }
+  return Object.keys(picked).length ? picked : undefined
+}
+
 function runBrief(run) {
   return {
     id: run.id,
@@ -36,16 +47,19 @@ function runBrief(run) {
     startedAt: run.startedAt,
     ...(run.finishedAt !== undefined && { finishedAt: run.finishedAt }),
     ...(run.error !== undefined && { error: run.error }),
-    nodes: (run.nodes ?? []).map((node) => ({
-      id: node.id,
-      name: node.name,
-      type: node.type,
-      state: node.state,
-      ...(node.attempts !== undefined && { attempts: node.attempts }),
-      ...(node.durationMs !== undefined && { durationMs: node.durationMs }),
-      ...(node.error !== undefined && { error: node.error }),
-      ...(node.outputs !== undefined && { outputs: node.outputs }),
-    })),
+    nodes: (run.nodes ?? []).map((node) => {
+      const outputs = briefOutputs(node.outputs)
+      return {
+        id: node.id,
+        name: node.name,
+        type: node.type,
+        state: node.state,
+        ...(node.attempts !== undefined && { attempts: node.attempts }),
+        ...(node.durationMs !== undefined && { durationMs: node.durationMs }),
+        ...(node.error !== undefined && { error: node.error }),
+        ...(outputs !== undefined && { outputs }),
+      }
+    }),
     approvals: (run.approvals ?? []).map((approval) => ({
       id: approval.id,
       nodeName: approval.nodeName,
@@ -138,7 +152,7 @@ export function registerPipelineTools(tools, api) {
         context.signal.throwIfAborted()
         try {
           const data = await dataOf()
-          const pipeline = resolvePipeline(data, input)
+          const pipeline = maskPipeline(resolvePipeline(data, input))
           return textResult(JSON.stringify(pipeline, null, 2).slice(0, 24_000), { pipeline })
         } catch (error) {
           context.signal.throwIfAborted()
@@ -194,7 +208,8 @@ export function registerPipelineTools(tools, api) {
               return toolError('流水线已在另一处修改，请先用 cicd_pipeline_get 重新读取后再更新')
           }
           const saved = data.savePipeline(pipeline)
-          return textResult(`已保存流水线「${saved.name}」（id=${saved.id}，revision=${saved.revision}）。`, { pipeline: saved })
+          const masked = maskPipeline(saved)
+          return textResult(`已保存流水线「${saved.name}」（id=${saved.id}，revision=${saved.revision}）。`, { pipeline: masked })
         } catch (error) {
           context.signal.throwIfAborted()
           const details = error?.errors?.length
