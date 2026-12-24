@@ -19,6 +19,7 @@ import {
   readEnvironments,
   readRunners,
   readRun,
+  restorePipelineSecrets,
   safeRunner,
   saveEnvironment,
   savePipeline,
@@ -195,7 +196,9 @@ export function registerPlugin(ctx) {
     async 'pipeline.validate'({ pipeline }, context) {
       const store = storeOf(context)
       await runtime.get()
-      const compiled = compilePipeline(pipeline, {
+      // 页面/工具读取到的已保存流水线可能含脱敏占位，先用已保存的旧值还原再校验。
+      const existing = typeof pipeline?.id === 'string' && pipeline.id ? getPipeline(store, pipeline.id) : null
+      const compiled = compilePipeline(restorePipelineSecrets(pipeline, existing), {
         runners: readRunners(store),
       })
       return {

@@ -105,3 +105,39 @@ test('同进程多 profile 的托管存储与旧数据导入互不串扰', async
   assert.equal(own.pipeline.variables[0].value, SECRET_MASK)
   assert.equal(JSON.stringify(own).includes('secret-a'), false)
 })
+
+
+test('已保存飞书流水线经脱敏读取后仍可校验，脱敏占位不会误报地址错误', async () => {
+  const profile = await createProfile()
+  const saved = await profile.call('pipeline.save', {
+    pipeline: {
+      name: 'feishu-validate',
+      stages: [
+        {
+          name: '通知',
+          nodes: [
+            {
+              id: 'notify',
+              name: '飞书通知',
+              type: 'feishu',
+              params: {
+                webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/real-hook-id',
+                message: 'hello',
+                signSecret: 'real-sign-secret',
+              },
+            },
+          ],
+        },
+      ],
+    },
+  })
+  assert.equal(saved.ok, true, saved.error)
+  const masked = await profile.call('pipeline.get', { id: saved.pipeline.id })
+  assert.equal(masked.ok, true, masked.error)
+  assert.equal(masked.pipeline.stages[0].nodes[0].params.webhook, SECRET_MASK)
+  const validated = await profile.call('pipeline.validate', { pipeline: masked.pipeline })
+  assert.equal(validated.ok, true, validated.error)
+  assert.deepEqual(validated.errors, [])
+  assert.equal(validated.nodes.length, 1)
+  assert.equal(JSON.stringify(validated).includes('real-hook-id'), false)
+})

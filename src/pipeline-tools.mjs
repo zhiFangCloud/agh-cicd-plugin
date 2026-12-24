@@ -1,7 +1,7 @@
 import { Type } from '@sinclair/typebox'
 import { defineTool, readOnlyTool, toolError, writeTool } from '@agnes/plugin-runtime'
 import { compilePipeline, TERMINAL_RUN_STATES } from './pipeline-definition.mjs'
-import { maskPipeline, safeRunner } from './pipeline-store.mjs'
+import { maskPipeline, restorePipelineSecrets, safeRunner } from './pipeline-store.mjs'
 
 const AnyObject = Type.Object({}, { additionalProperties: true })
 // Host 用 isJsonValue 校验工具结果：structured 里出现 undefined 字段会被判为非法 ToolResult（E_ENVELOPE）。
@@ -173,7 +173,8 @@ export function registerPipelineTools(tools, api) {
         context.signal.throwIfAborted()
         try {
           const data = await dataOf()
-          const compiled = compilePipeline(pipeline, {
+          const existing = typeof pipeline?.id === 'string' && pipeline.id ? data.getPipeline(pipeline.id) : null
+          const compiled = compilePipeline(restorePipelineSecrets(pipeline, existing), {
             runners: data.readRunners(),
           })
           const text = compiled.errors.length
