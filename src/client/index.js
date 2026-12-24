@@ -114,7 +114,7 @@ function Banner({ tone, children, action }) {
   )
 }
 
-function Btn({ children, onClick, disabled, appearance = 'secondary-outline', icon, title, type = 'button' }) {
+function Btn({ children, onClick, disabled, appearance = 'secondary', icon, title, type = 'button' }) {
   return h(
     Button,
     {
@@ -162,6 +162,8 @@ function SelectBox({ label, value, options, onChange, disabled, ariaLabel, field
     value: value === '' || value === undefined ? undefined : value,
     placeholder: '请选择',
     size: 'middle',
+    // 下拉面板挂在 body 级 portal，用独立 popup 类名限定插件样式，不劫持宿主其它下拉。
+    classNames: { popup: { root: 'pl-select-popup' } },
     options,
     disabled,
     onChange: (next) => onChange(next),
@@ -180,6 +182,30 @@ function SwitchRow({ label, checked, onChange, hint }) {
     ),
     h(Switch, { checked: Boolean(checked), 'aria-label': label, onChange: (next) => onChange(Boolean(next)) }),
   )
+}
+
+// 手写 tab 列表补齐键盘导航：方向键循环切换、Home/End 到首尾，并跳过禁用页签。
+function handleTabListKeyDown(event, activeKey, onSelect) {
+  const target = event.target
+  if (!target || target.getAttribute?.('role') !== 'tab') return
+  const isPrev = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+  const isNext = event.key === 'ArrowRight' || event.key === 'ArrowDown'
+  const isBound = event.key === 'Home' || event.key === 'End'
+  if (!isPrev && !isNext && !isBound) return
+  const tabs = Array.from(event.currentTarget.querySelectorAll('[role="tab"]'))
+  const enabled = tabs.filter((tab) => !tab.disabled)
+  if (enabled.length === 0) return
+  event.preventDefault()
+  let next
+  if (event.key === 'Home') next = enabled[0]
+  else if (event.key === 'End') next = enabled[enabled.length - 1]
+  else {
+    const from = Math.max(0, enabled.indexOf(target))
+    next = enabled[(from + (isPrev ? -1 : 1) + enabled.length) % enabled.length]
+  }
+  next.focus()
+  const nextKey = next.dataset.tabKey
+  if (nextKey && nextKey !== activeKey) onSelect(nextKey)
 }
 
 function Panel({ title, actions, children }) {
@@ -1664,6 +1690,10 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
     ['variables', '变量设置'],
     ['flow', '流程配置'],
   ]
+  const selectDetailTab = (key) => {
+    setDetailTab(key)
+    if (key !== 'flow') setActiveNodeId(null)
+  }
 
   return h(
     'div',
@@ -1689,7 +1719,12 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
       ),
       h(
         'div',
-        { className: 'pl-editor-seg', role: 'tablist', 'aria-label': '流水线编辑页签' },
+        {
+          className: 'pl-editor-seg',
+          role: 'tablist',
+          'aria-label': '流水线编辑页签',
+          onKeyDown: (event) => handleTabListKeyDown(event, detailTab, selectDetailTab),
+        },
         detailTabItems.map(([key, label]) =>
           h(
             'button',
@@ -1698,12 +1733,11 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
               type: 'button',
               role: 'tab',
               'aria-selected': detailTab === key ? 'true' : 'false',
+              tabIndex: detailTab === key ? 0 : -1,
+              'data-tab-key': key,
               className: 'pl-editor-seg-btn',
               'data-active': detailTab === key ? 'true' : undefined,
-              onClick: () => {
-                setDetailTab(key)
-                if (key !== 'flow') setActiveNodeId(null)
-              },
+              onClick: () => selectDetailTab(key),
             },
             label,
           ),
@@ -1713,7 +1747,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         'div',
         { className: 'pl-row pl-editor-ops' },
         h(Btn, { icon: 'check', onClick: validate, disabled: busy }, '校验'),
-        h(Btn, { appearance: 'secondary-outline', onClick: save, disabled: busy }, '保存'),
+        h(Btn, { appearance: 'secondary', onClick: save, disabled: busy }, '保存'),
         h(Btn, { appearance: 'primary', icon: 'play', onClick: runFromEditor, disabled: busy }, '运行'),
         draft.id &&
           h(
@@ -1748,6 +1782,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         ConfirmDialog,
         {
           open: true,
+          rootClassName: 'pl-studio-modal-root',
           title: '删除流水线',
           destructive: true,
           confirmOnEnter: false,
@@ -1764,6 +1799,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         ConfirmDialog,
         {
           open: true,
+          rootClassName: 'pl-studio-modal-root',
           title: '放弃修改',
           destructive: true,
           confirmOnEnter: false,
@@ -1789,7 +1825,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
 const RUN_GRAPH_LEGEND = ['running', 'waiting_approval', 'succeeded', 'failed', 'skipped', 'cancelled', 'pending']
 const RUN_GRAPH_EDGE_TONES = ['flow', 'done', 'error', 'blocked', 'idle', 'muted']
 const RUN_GRAPH_PARTICLES = [0, 1, 2, 3]
-const RUN_GRAPH_EDGE_DURATION = { flow: 1.05, done: 2.8 }
+const RUN_GRAPH_EDGE_DURATION = { flow: 1.05 }
 
 function prefersReducedMotion() {
   return (
@@ -1962,12 +1998,12 @@ function RunGraphView({ run, selectedNodeId, onSelectNode, zoom, nowMs, onScaleC
                   width: stage.header.width,
                   height: stage.header.height,
                 },
-                title: `${stage.name}：已完成 ${stage.counts.succeeded} / 共 ${stage.counts.total} 个节点`,
+                title: `${stage.name}：已完成 ${stage.counts.completed} / 共 ${stage.counts.total} 个节点`,
               },
               h('span', { className: 'pl-rg-stage-index' }, stage.label),
               h('span', { className: 'pl-rg-stage-sep' }, '/'),
               h('span', { className: 'pl-rg-stage-name' }, stage.name),
-              h('span', { className: 'pl-rg-stage-count' }, `${stage.counts.succeeded}/${stage.counts.total}`),
+              h('span', { className: 'pl-rg-stage-count' }, `${stage.counts.completed}/${stage.counts.total}`),
             ),
           ),
           h(
@@ -2338,7 +2374,7 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
           'div',
           { className: 'pl-row' },
           h(StateTag, { state: run.state }),
-          active && h(Btn, { appearance: 'secondary-outline', icon: 'square', onClick: cancel, disabled: busy }, '停止运行'),
+          active && h(Btn, { appearance: 'secondary', icon: 'square', onClick: cancel, disabled: busy }, '停止运行'),
         ),
       ),
       totalCount > 0 &&
@@ -3182,6 +3218,7 @@ function ConfigTab({ services, snapshot, refreshState }) {
         ConfirmDialog,
         {
           open: true,
+          rootClassName: 'pl-studio-modal-root',
           title: confirm.title,
           destructive: confirm.destructive,
           confirmOnEnter: false,
@@ -3274,27 +3311,36 @@ function PipelineStudio({ services, binding }) {
         'div',
         { className: 'pl-studio-brand' },
         h(StudioBrandMark, null),
-        h('b', null, 'AGH'),
         h('h1', { className: 'pl-studio-brand-title' }, 'CI/CD 流水线'),
       ),
       h(
         'nav',
-        { className: 'pl-studio-nav', role: 'tablist', 'aria-label': 'CI/CD 工作台导航' },
-        STUDIO_NAV_ITEMS.map((item) =>
-          h(
-            'button',
-            {
-              key: item.key,
-              type: 'button',
-              role: 'tab',
-              'aria-selected': active === item.key ? 'true' : 'false',
-              className: 'pl-studio-tab',
-              'data-active': active === item.key ? 'true' : undefined,
-              disabled: !snapshot,
-              onClick: () => switchStudioTab(item.key),
-            },
-            h(Icon, { name: item.navIcon, size: 15 }),
-            h('span', null, item.label),
+        { className: 'pl-studio-nav-region', 'aria-label': 'CI/CD 工作台导航' },
+        h(
+          'div',
+          {
+            className: 'pl-studio-nav',
+            role: 'tablist',
+            onKeyDown: (event) => handleTabListKeyDown(event, active, switchStudioTab),
+          },
+          STUDIO_NAV_ITEMS.map((item) =>
+            h(
+              'button',
+              {
+                key: item.key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': active === item.key ? 'true' : 'false',
+                tabIndex: active === item.key ? 0 : -1,
+                'data-tab-key': item.key,
+                className: 'pl-studio-tab',
+                'data-active': active === item.key ? 'true' : undefined,
+                disabled: !snapshot,
+                onClick: () => switchStudioTab(item.key),
+              },
+              h(Icon, { name: item.navIcon, size: 15 }),
+              h('span', null, item.label),
+            ),
           ),
         ),
       ),

@@ -28,7 +28,7 @@ test('同阶段相邻节点上下直线连线，跨阶段仍走左右曲线', ()
   assert.equal(layout.stages[0].name, '主流程')
   assert.equal(layout.stages[0].label, '01')
   assert.equal(layout.stages[0].state, 'running')
-  assert.deepEqual(layout.stages[0].counts, { total: 3, succeeded: 1, active: 1, failed: 0, pending: 1 })
+  assert.deepEqual(layout.stages[0].counts, { total: 3, succeeded: 1, skipped: 0, active: 1, failed: 0, pending: 1, completed: 1 })
   assert.deepEqual(layout.stages[0].nodeIds, ['a', 'b', 'c'])
   assert.equal(a.x, b.x)
   assert.equal(b.x, c.x)
@@ -216,13 +216,31 @@ test('阶段按 stageIndex 排序列，连线携带沿路径方向的渐变坐�
   assert.equal(edge.tone, 'idle')
 })
 
-test('阶段聚合状态按失败、进行中、待审批、等待、终态依次归并', () => {
+test('阶段聚合状态按失败、进行中、待审批、待核对、等待、终态依次归并', () => {
   assert.equal(runGraphStageState([{ state: 'failed' }, { state: 'running' }]), 'failed')
   assert.equal(runGraphStageState([{ state: 'succeeded' }, { state: 'running' }]), 'running')
   assert.equal(runGraphStageState([{ state: 'waiting_approval' }, { state: 'pending' }]), 'waiting_approval')
   assert.equal(runGraphStageState([{ state: 'succeeded' }, { state: 'pending' }]), 'pending')
   assert.equal(runGraphStageState([{ state: 'succeeded' }, { state: 'skipped' }]), 'succeeded')
   assert.equal(runGraphStageState([{ state: 'skipped' }, { state: 'cancelled' }]), 'muted')
+  // unknown 与无法识别的状态不得落入成功分支，空阶段也按等待处理。
+  assert.equal(runGraphStageState([{ state: 'succeeded' }, { state: 'unknown' }]), 'unknown')
+  assert.equal(runGraphStageState([{ state: 'unknown' }, { state: 'failed' }]), 'failed')
+  assert.equal(runGraphStageState([{ state: 'something-else' }]), 'unknown')
+  assert.equal(runGraphStageState([]), 'pending')
+})
+
+test('跳过节点计入阶段完成数与进度口径一致', () => {
+  const layout = layoutRunGraph([
+    node('ok', { stageIndex: 0, stageName: '构建', state: 'succeeded' }),
+    node('skip', { stageIndex: 1, stageName: '发布', state: 'skipped' }),
+  ])
+  const build = layout.stages.find((stage) => stage.name === '构建')
+  const release = layout.stages.find((stage) => stage.name === '发布')
+  assert.equal(build.counts.completed, 1)
+  assert.equal(build.counts.succeeded + build.counts.skipped, 1)
+  assert.equal(release.counts.skipped, 1)
+  assert.equal(release.counts.completed, 1)
 })
 
 test('连线状态跟随目标节点状态：进入失败为 error，进入成功为 done，上游失败不污染出边', () => {
@@ -248,10 +266,12 @@ test('连线状态跟随目标节点状态：进入失败为 error，进入成�
   assert.equal(runGraphEdgeTone({ kind: 'start', targetState: 'running' }), 'flow')
   assert.equal(runGraphEdgeTone({ kind: 'start', targetState: 'cancelled' }), 'muted')
   assert.equal(runGraphEdgeAnimated('flow'), true)
-  assert.equal(runGraphEdgeAnimated('done'), true)
+  // 终态连线的流光与粒子动画关闭，历史运行查看时不再持续消耗资源。
+  assert.equal(runGraphEdgeAnimated('done'), false)
   assert.equal(runGraphEdgeAnimated('idle'), false)
   assert.equal(runGraphEdgeAnimated('error'), false)
   assert.equal(runGraphEdgeAnimated('blocked'), false)
+  assert.equal(runGraphEdgeAnimated('muted'), false)
 })
 
 test('失败节点的出边按下游节点状态显示：成功下游为 done、等待下游为 blocked', () => {
@@ -279,6 +299,28 @@ test('失败节点的出边按下游节点状态显示：成功下游为 done、
   assert.equal(tones['end:next'], 'idle')
   assert.equal(tones['end:skipped'], 'muted')
   assert.equal(layout.edges.some((edge) => edge.id === 'end:boom'), false)
+})
+
+test('环依赖遇到外部祖先时不会因缓存截断结果而漏掉直接依赖', () => {
+  // a → c → b → a 构成三节点环，其中 b、d 都依赖外部节点 x；b 同时直接依赖 a 与 d。
+  // 旧实现在环处将截断的上游集合写入缓存，导致 b 到 a 的直接依赖被误删。
+  const nodes = [
+    node('a', { dependsOn: ['c'] }),
+    node('b', { dependsOn: ['a', 'd'] }),
+    node('c', { dependsOn: ['b', 'x'] }),
+    node('d', { dependsOn: ['b', 'x'] }),
+    node('x', { dependsOn: [] }),
+  ]
+  const direct = Object.fromEntries(directDependencies(nodes))
+  assert.deepEqual(direct.a, ['c'])
+  assert.deepEqual(direct.b, ['a', 'd'])
+  assert.deepEqual(direct.c, ['b'])
+  assert.deepEqual(direct.d, ['b'])
+  assert.deepEqual(direct.x, [])
+  // 同一批节点重复调用结果稳定（缓存不随调用顺序退化）。
+  const reversed = Object.fromEntries(directDependencies([...nodes].reverse()))
+  assert.deepEqual(reversed.b, ['a', 'd'])
+  assert.deepEqual(reversed.a, ['c'])
 })
 
 test('空节点与循环依赖不会导致布局死循环', () => {

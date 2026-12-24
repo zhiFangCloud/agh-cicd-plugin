@@ -21,6 +21,15 @@ export const RUN_GRAPH_PILL_GAP = 46
 
 const ACTIVE_STATES = new Set(['running', 'waiting_approval'])
 const INACTIVE_STATES = new Set(['pending', 'skipped', 'cancelled'])
+const STAGE_STATES = new Set([
+  'pending',
+  'running',
+  'waiting_approval',
+  'succeeded',
+  'failed',
+  'skipped',
+  'cancelled',
+])
 const LANE_RADIUS = 8
 
 function round(value) {
@@ -57,9 +66,10 @@ export function runGraphEdgeTone({ kind, sourceState, targetState }) {
   return 'idle'
 }
 
-// 粒子与流动虚线只在有数据流向的连线上出现：正在流动与已完成流转。
+// 粒子与流动虚线只在运行中的流转（flow）上出现；done/error/blocked/idle/muted
+// 等静态状态不运行动画，避免查看历史运行时持续消耗 CPU/GPU。
 export function runGraphEdgeAnimated(tone) {
-  return tone === 'flow' || tone === 'done'
+  return tone === 'flow'
 }
 
 // 直接依赖（传递归约）：运行快照里的 dependsOn 是编译后的有效依赖，留空的“默认依赖”
@@ -70,22 +80,32 @@ export function directDependencies(nodes = []) {
   const byId = new Map(list.map((node) => [node.id, node]))
   const upstreamCache = new Map()
 
-  function upstreamOf(id, stack = new Set()) {
-    if (upstreamCache.has(id)) return upstreamCache.get(id)
-    if (stack.has(id)) return new Set()
+  // 返回 { set, cyclic }：递归途中遇到环时集合被截断，只对本次计算有效，不能写回缓存，
+  // 否则后续调用会复用残缺的上游集合，在环带外部祖先时误删真实直接依赖。
+  function upstreamInfo(id, stack = new Set()) {
+    const cached = upstreamCache.get(id)
+    if (cached) return { set: cached, cyclic: false }
+    if (stack.has(id)) return { set: new Set(), cyclic: true }
     const node = byId.get(id)
     const result = new Set()
+    let cyclic = false
     if (node) {
       stack.add(id)
       for (const dep of node.dependsOn ?? []) {
         if (dep === id || !byId.has(dep)) continue
         result.add(dep)
-        for (const ancestor of upstreamOf(dep, stack)) result.add(ancestor)
+        const ancestors = upstreamInfo(dep, stack)
+        if (ancestors.cyclic) cyclic = true
+        for (const ancestor of ancestors.set) result.add(ancestor)
       }
       stack.delete(id)
     }
-    upstreamCache.set(id, result)
-    return result
+    if (!cyclic) upstreamCache.set(id, result)
+    return { set: result, cyclic }
+  }
+
+  function upstreamOf(id) {
+    return upstreamInfo(id).set
   }
 
   const direct = new Map()
@@ -107,15 +127,20 @@ export function directDependencies(nodes = []) {
   return direct
 }
 
-// 阶段聚合状态：失败优先、其次进行中/待审批，全部进入终态后归为成功或静默。
+// 阶段聚合状态：失败优先、其次进行中/待审批，再依次是待核对、等待、静默；
+// 只有所有节点都明确成功才归为成功。空阶段返回 pending，不误判为成功。
 export function runGraphStageState(nodes = []) {
-  const states = nodes.map((node) => node.state ?? 'pending')
+  const list = Array.isArray(nodes) ? nodes : []
+  const states = list.map((node) => node.state ?? 'pending')
+  if (states.length === 0) return 'pending'
   if (states.some((state) => state === 'failed')) return 'failed'
   if (states.some((state) => state === 'running')) return 'running'
   if (states.some((state) => state === 'waiting_approval')) return 'waiting_approval'
+  if (states.some((state) => state === 'unknown' || !STAGE_STATES.has(state))) return 'unknown'
   if (states.some((state) => state === 'pending')) return 'pending'
-  if (states.length && states.every((state) => state === 'skipped' || state === 'cancelled')) return 'muted'
-  return 'succeeded'
+  if (states.every((state) => state === 'skipped' || state === 'cancelled')) return 'muted'
+  if (states.every((state) => state === 'succeeded' || state === 'skipped' || state === 'cancelled')) return 'succeeded'
+  return 'muted'
 }
 
 function stageGroupKey(node, index) {
@@ -257,11 +282,17 @@ export function layoutRunGraph(nodes = []) {
     const x = stagesStartX + columnIndex * (RUN_GRAPH_STAGE_WIDTH + RUN_GRAPH_COLUMN_GAP)
     const boxHeight = boxHeightOf(group)
     const laneX = x + RUN_GRAPH_STAGE_PAD_X + RUN_GRAPH_NODE_WIDTH + RUN_GRAPH_STAGE_LANE_WIDTH / 2
-    const counts = { total: group.nodes.length, succeeded: 0, active: 0, failed: 0, pending: 0 }
+    // completed 与运行详情的「已完成」进度口径一致：成功 + 跳过。
+    const counts = { total: group.nodes.length, succeeded: 0, skipped: 0, active: 0, failed: 0, pending: 0, completed: 0 }
     for (const node of group.nodes) {
       const state = node.state ?? 'pending'
-      if (state === 'succeeded') counts.succeeded += 1
-      else if (state === 'running' || state === 'waiting_approval') counts.active += 1
+      if (state === 'succeeded') {
+        counts.succeeded += 1
+        counts.completed += 1
+      } else if (state === 'skipped') {
+        counts.skipped += 1
+        counts.completed += 1
+      } else if (state === 'running' || state === 'waiting_approval') counts.active += 1
       else if (state === 'failed') counts.failed += 1
       else counts.pending += 1
     }
