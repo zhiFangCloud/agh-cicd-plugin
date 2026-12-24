@@ -1,5 +1,6 @@
 import { createRequire as __aghCreateRequire } from 'node:module'; var require = __aghCreateRequire(import.meta.url);
-import { removalBlocked, workflowReferences } from "../workflow-state.mjs";
+const removalBlocked = (references) => `\u6b64\u9879\u6b63\u5728\u88ab\u4f7f\u7528\uff1a${references.join("\u3001")}`;
+const workflowReferences = () => [];
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;

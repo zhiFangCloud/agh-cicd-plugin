@@ -1,6 +1,6 @@
 {
   "name": "@zhifangcloud/agh-cicd-plugin",
-  "version": "0.5.13",
+  "version": "1.0.16",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -45,293 +45,56 @@
           "tools": {
             "prefix": "cicd_",
             "names": [
+              "cicd_pipeline_list",
+              "cicd_pipeline_get",
+              "cicd_pipeline_validate",
+              "cicd_pipeline_save",
+              "cicd_pipeline_delete",
+              "cicd_pipeline_run",
+              "cicd_run_status",
+              "cicd_run_wait",
+              "cicd_run_logs",
+              "cicd_run_cancel",
+              "cicd_run_approve",
               "cicd_runner_list",
-              "cicd_workflow_list",
-              "cicd_workflow_config_list",
-              "cicd_workflow_deployments",
-              "cicd_workflow_logs",
-              "cicd_workflow_container_logs",
-              "cicd_workflow_quota",
-              "cicd_workflow_docker",
-              "cicd_workflow_preflight",
-              "cicd_workflow_save",
-              "cicd_workflow_workspace_save",
-              "cicd_workflow_build_save",
-              "cicd_workflow_image_save",
-              "cicd_workflow_environment_save",
-              "cicd_workflow_run",
-              "cicd_workflow_cancel",
-              "cicd_workflow_service_stop",
-              "cicd_workflow_service_start",
-              "cicd_image_build",
-              "cicd_image_deploy",
-              "cicd_workflow_delete",
-              "cicd_workflow_workspace_delete",
-              "cicd_workflow_build_delete",
-              "cicd_workflow_image_delete",
-              "cicd_workflow_environment_delete"
+              "cicd_environment_list",
+              "cicd_deployment_list",
+              "cicd_deployment_history",
+              "cicd_deployment_health",
+              "cicd_deployment_stop",
+              "cicd_deployment_start",
+              "cicd_deployment_rollback"
             ]
           },
           "services": [
             {
+              "name": "cicd.state",
               "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.config.status",
               "kind": "query",
               "inputSchema": {
                 "type": "object",
                 "properties": {},
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.config.save",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "endpoint": {
-                    "type": "string"
-                  },
-                  "account": {
-                    "type": "string"
-                  },
-                  "token": {
-                    "type": "string"
-                  },
-                  "registryHost": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "endpoint",
-                  "account"
-                ],
+                "required": [],
                 "additionalProperties": false
               },
               "outputSchema": {
                 "type": "object",
                 "additionalProperties": true
               },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
+              "timeoutMs": 30000,
+              "maxResultBytes": 262144
             },
             {
+              "name": "cicd.pipeline.get",
               "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.local.save",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "workspaceRoot": {
-                    "type": "string"
-                  },
-                  "portMin": {
-                    "type": "integer",
-                    "minimum": 1024,
-                    "maximum": 65535
-                  },
-                  "portMax": {
-                    "type": "integer",
-                    "minimum": 1024,
-                    "maximum": 65535
-                  }
-                },
-                "required": [
-                  "workspaceRoot"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.local.status",
               "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.quota.get",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.runner.list",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.runner.save",
-              "kind": "effect",
               "inputSchema": {
                 "type": "object",
                 "properties": {
                   "id": {
                     "type": "string",
-                    "minLength": 1
-                  },
-                  "name": {
-                    "type": "string"
-                  },
-                  "host": {
-                    "type": "string"
-                  },
-                  "port": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 65535
-                  },
-                  "username": {
-                    "type": "string"
-                  },
-                  "authType": {
-                    "type": "string",
-                    "enum": [
-                      "key",
-                      "password"
-                    ]
-                  },
-                  "privateKey": {
-                    "type": "string"
-                  },
-                  "password": {
-                    "type": "string"
-                  },
-                  "workdir": {
-                    "type": "string"
-                  },
-                  "fingerprint": {
-                    "type": "string"
-                  },
-                  "expectedFingerprint": {
-                    "type": "string"
-                  },
-                  "jump": {
-                    "type": "object",
-                    "properties": {
-                      "host": {
-                        "type": "string"
-                      },
-                      "port": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 65535
-                      },
-                      "username": {
-                        "type": "string"
-                      },
-                      "authType": {
-                        "type": "string",
-                        "enum": [
-                          "key",
-                          "password"
-                        ]
-                      },
-                      "privateKey": {
-                        "type": "string"
-                      },
-                      "password": {
-                        "type": "string"
-                      },
-                      "fingerprint": {
-                        "type": "string"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  "removeJump": {
-                    "type": "boolean"
-                  },
-                  "expectedJumpFingerprint": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
-              "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.runner.delete",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 128
                   }
                 },
                 "required": [
@@ -343,125 +106,24 @@
                 "type": "object",
                 "additionalProperties": true
               },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "scope": "profile",
               "timeoutMs": 30000,
-              "maxResultBytes": 262144,
-              "name": "cicd.runner.test",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "name": {
-                    "type": "string"
-                  },
-                  "host": {
-                    "type": "string"
-                  },
-                  "port": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 65535
-                  },
-                  "username": {
-                    "type": "string"
-                  },
-                  "authType": {
-                    "type": "string",
-                    "enum": [
-                      "key",
-                      "password"
-                    ]
-                  },
-                  "privateKey": {
-                    "type": "string"
-                  },
-                  "password": {
-                    "type": "string"
-                  },
-                  "workdir": {
-                    "type": "string"
-                  },
-                  "fingerprint": {
-                    "type": "string"
-                  },
-                  "expectedFingerprint": {
-                    "type": "string"
-                  },
-                  "jump": {
-                    "type": "object",
-                    "properties": {
-                      "host": {
-                        "type": "string"
-                      },
-                      "port": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 65535
-                      },
-                      "username": {
-                        "type": "string"
-                      },
-                      "authType": {
-                        "type": "string",
-                        "enum": [
-                          "key",
-                          "password"
-                        ]
-                      },
-                      "privateKey": {
-                        "type": "string"
-                      },
-                      "password": {
-                        "type": "string"
-                      },
-                      "fingerprint": {
-                        "type": "string"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  "removeJump": {
-                    "type": "boolean"
-                  },
-                  "expectedJumpFingerprint": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "effectPolicy": {
-                "isDestructive": true,
-                "isOpenWorld": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
+              "maxResultBytes": 65536
             },
             {
-              "name": "cicd.workflow.state",
+              "name": "cicd.pipeline.validate",
               "scope": "profile",
               "kind": "query",
               "inputSchema": {
                 "type": "object",
-                "properties": {},
-                "required": [],
+                "properties": {
+                  "pipeline": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "pipeline"
+                ],
                 "additionalProperties": false
               },
               "outputSchema": {
@@ -472,155 +134,121 @@
               "maxResultBytes": 131072
             },
             {
-              "name": "cicd.workflow.deployments",
+              "name": "cicd.pipeline.save",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "pipeline": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "pipeline"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 131072,
+              "effectPolicy": {
+                "isDestructive": false,
+                "isOpenWorld": false,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.pipeline.delete",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": false,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.pipeline.run",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "pipelineId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "variables": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "pipelineId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.run.status",
               "scope": "profile",
               "kind": "query",
               "inputSchema": {
                 "type": "object",
                 "properties": {
-                  "refresh": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536
-            },
-            {
-              "name": "cicd.workflow.save",
-              "scope": "profile",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "workflow": {
-                    "type": "object",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100
-                      },
-                      "source": {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "local",
-                              "github"
-                            ]
-                          },
-                          "directory": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1024
-                          },
-                          "repository": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 512
-                          },
-                          "ref": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 128
-                          }
-                        },
-                        "required": [
-                          "kind"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "build": {
-                        "type": "object",
-                        "properties": {
-                          "host": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 128
-                          },
-                          "context": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 512
-                          },
-                          "dockerfile": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 512
-                          }
-                        },
-                        "required": [
-                          "host",
-                          "context",
-                          "dockerfile"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "image": {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "local",
-                              "server",
-                              "registry"
-                            ]
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 160
-                          },
-                          "host": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 128
-                          },
-                          "registry": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 240
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "name"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "environment": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 64
-                      }
-                    },
-                    "required": [
-                      "name",
-                      "source",
-                      "build",
-                      "image",
-                      "environment"
-                    ],
-                    "additionalProperties": false
+                  "runId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
                   }
                 },
                 "required": [
-                  "revision",
-                  "workflow"
+                  "runId"
                 ],
                 "additionalProperties": false
               },
@@ -629,144 +257,23 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 131072,
-              "effectPolicy": {
-                "isOpenWorld": false,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
+              "maxResultBytes": 262144
             },
             {
-              "name": "cicd.workflow.configuration",
+              "name": "cicd.run.list",
               "scope": "profile",
-              "kind": "effect",
+              "kind": "query",
               "inputSchema": {
                 "type": "object",
                 "properties": {
-                  "revision": {
+                  "limit": {
                     "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "configuration": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 64
-                      },
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100
-                      },
-                      "source": {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "local",
-                              "github"
-                            ]
-                          },
-                          "directory": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 1024
-                          },
-                          "repository": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 512
-                          },
-                          "ref": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 128
-                          }
-                        },
-                        "required": [
-                          "kind"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "build": {
-                        "type": "object",
-                        "properties": {
-                          "host": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 128
-                          },
-                          "context": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 512
-                          },
-                          "dockerfile": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 512
-                          }
-                        },
-                        "required": [
-                          "host",
-                          "context",
-                          "dockerfile"
-                        ],
-                        "additionalProperties": false
-                      },
-                      "image": {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "local",
-                              "server",
-                              "registry"
-                            ]
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 160
-                          },
-                          "host": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 128
-                          },
-                          "registry": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 240
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "name"
-                        ],
-                        "additionalProperties": false
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "name",
-                      "source",
-                      "build",
-                      "image"
-                    ],
-                    "additionalProperties": false
+                    "minimum": 1,
+                    "maximum": 100
                   }
                 },
                 "required": [
-                  "revision",
-                  "configuration"
+                  "limit"
                 ],
                 "additionalProperties": false
               },
@@ -775,236 +282,73 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 131072,
-              "effectPolicy": {
-                "isOpenWorld": false,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
+              "maxResultBytes": 262144
             },
             {
-              "name": "cicd.workflow.part",
+              "name": "cicd.run.cancel",
               "scope": "profile",
               "kind": "effect",
               "inputSchema": {
                 "type": "object",
                 "properties": {
-                  "revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
+                  "runId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "runId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.run.approve",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "runId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
                   },
-                  "configuration": {
-                    "oneOf": [
-                      {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "workspace"
-                            ]
-                          },
-                          "part": {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
-                              },
-                              "name": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 100
-                              },
-                              "value": {
-                                "type": "object",
-                                "properties": {
-                                  "kind": {
-                                    "type": "string",
-                                    "enum": [
-                                      "local",
-                                      "github"
-                                    ]
-                                  },
-                                  "directory": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 1024
-                                  },
-                                  "repository": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 512
-                                  },
-                                  "ref": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 128
-                                  }
-                                },
-                                "required": [
-                                  "kind"
-                                ],
-                                "additionalProperties": false
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "name",
-                              "value"
-                            ],
-                            "additionalProperties": false
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "part"
-                        ],
-                        "additionalProperties": false
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "build"
-                            ]
-                          },
-                          "part": {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
-                              },
-                              "name": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 100
-                              },
-                              "value": {
-                                "type": "object",
-                                "properties": {
-                                  "host": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 128
-                                  },
-                                  "context": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 512
-                                  },
-                                  "dockerfile": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 512
-                                  }
-                                },
-                                "required": [
-                                  "host",
-                                  "context",
-                                  "dockerfile"
-                                ],
-                                "additionalProperties": false
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "name",
-                              "value"
-                            ],
-                            "additionalProperties": false
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "part"
-                        ],
-                        "additionalProperties": false
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "enum": [
-                              "image"
-                            ]
-                          },
-                          "part": {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
-                              },
-                              "name": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 100
-                              },
-                              "value": {
-                                "type": "object",
-                                "properties": {
-                                  "kind": {
-                                    "type": "string",
-                                    "enum": [
-                                      "local",
-                                      "server",
-                                      "registry"
-                                    ]
-                                  },
-                                  "name": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 160
-                                  },
-                                  "host": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 128
-                                  },
-                                  "registry": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": 240
-                                  }
-                                },
-                                "required": [
-                                  "kind",
-                                  "name"
-                                ],
-                                "additionalProperties": false
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "name",
-                              "value"
-                            ],
-                            "additionalProperties": false
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "part"
-                        ],
-                        "additionalProperties": false
-                      }
+                  "approvalId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "reject"
                     ]
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 500
                   }
                 },
                 "required": [
-                  "revision",
-                  "configuration"
+                  "runId",
+                  "approvalId",
+                  "decision"
                 ],
                 "additionalProperties": false
               },
@@ -1013,111 +357,29 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 131072,
+              "maxResultBytes": 65536,
               "effectPolicy": {
-                "isOpenWorld": false,
-                "isDestructive": true,
+                "isDestructive": false,
+                "isOpenWorld": true,
                 "replay": "never",
-                "requiresApproval": "always",
+                "requiresApproval": "never",
                 "approvalScopes": []
               }
             },
             {
-              "name": "cicd.workflow.manage",
+              "name": "cicd.runner.save",
               "scope": "profile",
               "kind": "effect",
               "inputSchema": {
                 "type": "object",
                 "properties": {
-                  "revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "workflow": {
-                    "oneOf": [
-                      {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 100
-                          },
-                          "environment": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "configuration": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "name",
-                          "environment",
-                          "configuration"
-                        ],
-                        "additionalProperties": false
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 100
-                          },
-                          "environment": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "workspace": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "build": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          },
-                          "image": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 64
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "name",
-                          "environment",
-                          "workspace",
-                          "build",
-                          "image"
-                        ],
-                        "additionalProperties": false
-                      }
-                    ]
+                  "runner": {
+                    "type": "object",
+                    "additionalProperties": true
                   }
                 },
                 "required": [
-                  "revision",
-                  "workflow"
+                  "runner"
                 ],
                 "additionalProperties": false
               },
@@ -1126,181 +388,99 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 131072,
+              "maxResultBytes": 65536,
               "effectPolicy": {
-                "isOpenWorld": false,
                 "isDestructive": true,
+                "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "always",
+                "requiresApproval": "never",
                 "approvalScopes": []
               }
             },
             {
-              "name": "cicd.workflow.docker",
-              "scope": "profile",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536
-            },
-            {
-              "name": "cicd.workflow.preflight",
-              "scope": "profile",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "source": {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "enum": [
-                          "local",
-                          "github"
-                        ]
-                      },
-                      "directory": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1024
-                      },
-                      "repository": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 512
-                      },
-                      "ref": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128
-                      }
-                    },
-                    "required": [
-                      "kind"
-                    ],
-                    "additionalProperties": false
-                  },
-                  "build": {
-                    "type": "object",
-                    "properties": {
-                      "host": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128
-                      },
-                      "context": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 512
-                      },
-                      "dockerfile": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 512
-                      }
-                    },
-                    "required": [
-                      "host",
-                      "context",
-                      "dockerfile"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "required": [
-                  "source",
-                  "build"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536
-            },
-            {
-              "name": "cicd.workflow.environment",
+              "name": "cicd.runner.delete",
               "scope": "profile",
               "kind": "effect",
               "inputSchema": {
                 "type": "object",
                 "properties": {
-                  "revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": false,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.runner.test",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "runner": {
+                    "type": "object",
+                    "additionalProperties": true
                   },
+                  "expectedFingerprint": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "expectedJumpFingerprint": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "runner"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": false,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.environment.save",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
                   "environment": {
                     "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 64
-                      },
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100
-                      },
-                      "host": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128
-                      },
-                      "bind": {
-                        "type": "string",
-                        "enum": [
-                          "127.0.0.1",
-                          "0.0.0.0"
-                        ]
-                      },
-                      "port": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 65535
-                      },
-                      "containerPort": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 65535
-                      },
-                      "url": {
-                        "type": "string",
-                        "maxLength": 512
-                      },
-                      "healthPath": {
-                        "type": "string",
-                        "maxLength": 256
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "name",
-                      "host",
-                      "bind",
-                      "port",
-                      "containerPort",
-                      "url",
-                      "healthPath"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": true
                   }
                 },
                 "required": [
-                  "revision",
                   "environment"
                 ],
                 "additionalProperties": false
@@ -1310,263 +490,136 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 131072,
-              "effectPolicy": {
-                "isOpenWorld": false,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "name": "cicd.workflow.removal",
-              "scope": "profile",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string",
-                    "enum": [
-                      "runner",
-                      "configuration",
-                      "workspace",
-                      "build",
-                      "image",
-                      "environment",
-                      "workflow"
-                    ]
-                  },
-                  "id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128
-                  }
-                },
-                "required": [
-                  "kind",
-                  "id"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536
-            },
-            {
-              "name": "cicd.workflow.remove",
-              "scope": "profile",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "kind": {
-                    "type": "string",
-                    "enum": [
-                      "configuration",
-                      "workspace",
-                      "build",
-                      "image",
-                      "environment",
-                      "workflow"
-                    ]
-                  },
-                  "id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128
-                  }
-                },
-                "required": [
-                  "revision",
-                  "kind",
-                  "id"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 131072,
-              "effectPolicy": {
-                "isOpenWorld": true,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "name": "cicd.workflow.run",
-              "scope": "profile",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "revision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "workflowId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64
-                  }
-                },
-                "required": [
-                  "revision"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
               "maxResultBytes": 65536,
               "effectPolicy": {
-                "isOpenWorld": true,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "name": "cicd.workflow.status",
-              "scope": "profile",
-              "kind": "query",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "runId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64
-                  }
-                },
-                "required": [
-                  "runId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536
-            },
-            {
-              "name": "cicd.workflow.cancel",
-              "scope": "profile",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "runId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64
-                  }
-                },
-                "required": [
-                  "runId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536,
-              "effectPolicy": {
-                "isOpenWorld": true,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "name": "cicd.workflow.stop",
-              "scope": "profile",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "environmentId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64
-                  }
-                },
-                "required": [
-                  "environmentId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536,
-              "effectPolicy": {
-                "isOpenWorld": true,
-                "isDestructive": true,
-                "replay": "never",
-                "requiresApproval": "always",
-                "approvalScopes": []
-              }
-            },
-            {
-              "name": "cicd.workflow.start",
-              "scope": "profile",
-              "kind": "effect",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "environmentId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64
-                  }
-                },
-                "required": [
-                  "environmentId"
-                ],
-                "additionalProperties": false
-              },
-              "outputSchema": {
-                "type": "object",
-                "additionalProperties": true
-              },
-              "timeoutMs": 30000,
-              "maxResultBytes": 65536,
-              "effectPolicy": {
-                "isOpenWorld": true,
                 "isDestructive": false,
+                "isOpenWorld": false,
                 "replay": "never",
-                "requiresApproval": "always",
+                "requiresApproval": "never",
                 "approvalScopes": []
               }
             },
             {
-              "name": "cicd.workflow.logs",
+              "name": "cicd.environment.delete",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.deployment.list",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "refresh": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "refresh"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 131072
+            },
+            {
+              "name": "cicd.deployment.stop",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.deployment.start",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": false,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.deployment.logs",
               "scope": "profile",
               "kind": "query",
               "inputSchema": {
@@ -1575,7 +628,7 @@
                   "environmentId": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 64
+                    "maxLength": 128
                   },
                   "tail": {
                     "type": "integer",
@@ -1597,12 +650,100 @@
                 "additionalProperties": true
               },
               "timeoutMs": 30000,
-              "maxResultBytes": 65536
+              "maxResultBytes": 131072
+            },
+            {
+              "name": "cicd.deployment.history",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 131072
+            },
+            {
+              "name": "cicd.deployment.rollback",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "deploymentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "environmentId",
+                  "deploymentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "never",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.deployment.health",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "environmentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "environmentId"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 131072
             }
           ],
           "managedServices": [
             {
-              "id": "cicdworkflow",
+              "id": "cicdpipeline",
               "scope": "profile",
               "artifact": {
                 "kind": "in-process"
@@ -1618,13 +759,13 @@
         },
         "metadata": {
           "displayName": "CI/CD",
-          "summary": "Build, test and deploy projects from AGH: local Docker and SSH Runner workflows with run history, deployed service start/stop, container logs and optional DevOps platform access.",
-          "description": "Combine a project source (local directory or GitHub repository), build configuration, image storage and deployment environment into a reusable workflow. Run full workflows, build images only or deploy existing images from the page or in chat. The page offers Workflow management, My services (start/stop deployed containers, read container logs, refresh live state), Run history, Configuration and environments (SSH Runner and deployment setup) and optional Platform access with quotas. Deletions require approval and typed-name confirmation; stopping a deployed service requires a separate person confirmation; SSH Runner and DevOps credentials stay page-only.",
+          "summary": "Pipeline orchestration for AGH: visually compose stages and nodes, run from the page or Agent chat, and follow live node status graphs and logs.",
+          "description": "Design pipelines on the page with stages and nodes, then run them from the page or Agent chat. Node capabilities: commands on the AGH host, local Docker Desktop build/push/commands, SSH Runner commands, inline container deploy, HTTP requests, Feishu bot messages and manual approval. Runs show a live node status graph, per-node logs, retries, conditions, approval and cancellation.",
           "locales": {
             "zh-CN": {
               "displayName": "CI/CD",
-              "summary": "从 AGH 构建、测试并部署项目：支持本地 Docker 与 SSH Runner 工作流、运行记录、已部署服务启停、容器日志以及可选的 DevOps 平台接入。",
-              "description": "将项目代码（本地目录或 GitHub 仓库）、构建配置、镜像存储与部署环境组合成可复用的工作流，在页面或对话中运行完整流程、只构建镜像或部署已有镜像。页面提供工作流管理、我的服务（启动/关闭已部署容器、查看容器日志、刷新实时状态）、运行记录、配置环境管理（SSH Runner 与部署配置）以及可选的平台接入与配额查询；删除需审批并输入名称确认，关闭已部署服务需单独人工确认，SSH 服务器与平台凭据编辑仅限页面。"
+              "summary": "以流水线为主体的 CI/CD 编排：在页面可视化编排阶段与节点，支持服务内命令、本机 Docker、Runner 命令、部署容器、发起 HTTP 请求、飞书机器人消息与人工审批，并在运行状态图中实时查看节点状态与日志。",
+              "description": "在页面中可视化编排流水线：阶段内节点按顺序执行并可通过依赖编排，节点类型包括服务内命令、本机 Docker、Runner 命令、部署容器、发起 HTTP 请求、飞书机器人消息与人工审批。支持流水线变量与手动触发参数、节点运行状态图与实时日志、失败重试与超时、条件执行与审批门禁。"
             }
           }
         }
@@ -1643,13 +784,13 @@
     },
     "metadata": {
       "displayName": "CI/CD",
-      "summary": "Build, test and deploy projects from AGH: local Docker builds and SSH Runner builds are the primary paths, with optional DevOps platform access.",
-      "description": "Configure a project source (local directory or GitHub repository), build settings, image storage and deployment environment, then run a workflow from the sidebar CI/CD page or ask the Agent in chat. Local Docker builds and SSH Runner builds (Linux host with Docker over SSH; JumpServer special username or ProxyJump supported) are the primary paths. DevOps platform access is supplementary and requires a platform account and personal API token. Every run records stages, logs, image tag, container and endpoint.",
+      "summary": "Pipeline orchestration for AGH: visually compose stages and nodes, run from the page or Agent chat, and follow live node status graphs and logs.",
+      "description": "Design pipelines on the page with stages and nodes, then run them from the page or Agent chat. Node capabilities: commands on the AGH host, local Docker Desktop build/push/commands, SSH Runner commands, inline container deploy, HTTP requests, Feishu bot messages and manual approval. Runs show a live node status graph, per-node logs, retries, conditions, approval and cancellation.",
       "locales": {
         "zh-CN": {
           "displayName": "CI/CD",
-          "summary": "以项目为中心的 CI/CD：每个项目可在本地 Docker、SSH Runner 或 DevOps 平台上，以一次「构建并部署」整体运行。",
-          "description": "使用平台账号与个人 API Token 连接 aisidevops 平台（令牌在 https://sxdevops.aisi-devops.com 右上角头像 →「个人 API Token」获取）。每个项目是一份本地 git 工作副本，可在三种平台上以一次「构建并部署」整体运行：本地（本机 Docker）、Runner（已安装 Docker 的 SSH Linux 主机，支持 JumpServer 特殊用户名直连与 ProxyJump 跳板机）、DevOps 平台（自动创建/关联同名仓库、推送本地 HEAD 后构建部署，副本数可配）。每次运行记录阶段、日志、镜像标签与访问地址；页面与 Agent 对话都可触发、查看日志并停止（写操作逐次审批）。编辑工作流、修改凭据与编辑 Runner 仅限页面操作。"
+          "summary": "以流水线为主体的 CI/CD 编排：在页面可视化编排阶段与节点，支持服务内命令、本机 Docker、Runner 命令、部署容器、发起 HTTP 请求、飞书机器人消息与人工审批，并在运行状态图中实时查看节点状态与日志。",
+          "description": "在页面中可视化编排流水线：阶段内节点按顺序执行并可通过依赖编排，节点类型包括服务内命令、本机 Docker、Runner 命令、部署容器、发起 HTTP 请求、飞书机器人消息与人工审批。支持流水线变量与手动触发参数、节点运行状态图与实时日志、失败重试与超时、条件执行与审批门禁。"
         }
       }
     },
