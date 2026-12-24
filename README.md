@@ -24,7 +24,7 @@ The **CI/CD** page shows the current plugin version next to the title and has th
 1. On **Pipelines**, click **New pipeline**.
 2. In **Basic info**, set the name, optional code source (none / local directory snapshot / GitHub repository) and max parallel nodes.
 3. In **Variables**, add pipeline variables (mark sensitive ones as secret).
-4. In **Flow**, click **Add stage**, then **Add node**: pick a group, pick a capability, fill the node drawer and click **Done**.
+4. In **Flow**, click **Add stage**, then **Add node**: pick a group, pick a capability, fill the inline node inspector panel on the right of the canvas and click **Done**.
 5. Click **Validate** and then **Save**.
 6. Click **Run** in the editor or **Run now** in the list, fill runtime variables if any, and open the run status graph.
 

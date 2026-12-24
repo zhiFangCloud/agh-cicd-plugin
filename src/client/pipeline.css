@@ -8,18 +8,6 @@
        同时通过 color-mix 融合 --agnes-* 语义令牌以响应深色皮肤偏色。
      ═════════════════════════════════════════════════════════════════════════ */
 
-  .home-page-host:has(.cicd-workflow) {
-    background: var(--agnes-bg-page, #fafafa);
-    color: var(--agnes-text-primary, #191c1f);
-    scrollbar-gutter: auto;
-  }
-
-  :is(.dark, [data-theme='dark']) .home-page-host:has(.cicd-workflow) {
-    background: color-mix(in oklab, var(--agnes-bg-page, #191a19) 18%, #060b19);
-    color: color-mix(in oklab, var(--agnes-text-primary, #f2f3ee) 35%, #f2f6ff);
-    scrollbar-color: #2f4363 #060b19;
-  }
-
   /* ── 浅色主题（默认）── 基于 AGH --agnes-* 语义令牌派生 ────────────────── */
   .cicd-workflow {
     --pl-bg-space: var(--agnes-bg-page, #fafafa);
@@ -159,6 +147,10 @@
     --pl-shadow-card: 0 10px 26px rgba(2, 6, 18, 0.34);
     --pl-shadow-elevated: 0 16px 40px rgba(2, 6, 18, 0.48);
     --pl-shadow-popover: 0 20px 48px rgba(0, 0, 0, 0.62);
+  }
+
+  :is(.dark, [data-theme='dark']) .cicd-workflow {
+    scrollbar-color: #2f4363 #060b19;
   }
 
   .cicd-workflow :is(h1, h2, h3, p) {
@@ -2202,6 +2194,16 @@
   .pl-picker-option:hover .pl-picker-help {
     color: var(--pl-accent-text);
     border-color: var(--pl-accent);
+  }
+
+  @media (max-width: 640px) {
+    .pl-picker-body {
+      grid-template-columns: 1fr;
+    }
+
+    .pl-picker-panel {
+      padding: 4px 0 0;
+    }
   }
 
   /* 右侧内联节点配置面板（参考训练画布 aside#sheet） */
