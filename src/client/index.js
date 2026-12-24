@@ -3,17 +3,15 @@ import {
   ConfirmDialog,
   Dialog,
   Disclosure,
-  Drawer,
   Field,
   Icon,
   Select,
   SettingsInput,
   SettingsTextArea,
   Switch,
-  Tabs,
   Tag,
 } from '@agnes/web-ui'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NODE_DEFINITIONS, NODE_GROUPS, NODE_TYPES } from '../node-catalog.mjs'
 import { layoutRunGraph, runGraphEdgeAnimated } from '../run-graph-layout.mjs'
 
@@ -66,8 +64,42 @@ const APPROVAL_LABEL = {
   cancelled: '已取消',
 }
 const NODE_TYPE_LABEL = Object.fromEntries(NODE_TYPES.map((type) => [type, NODE_DEFINITIONS[type].label]))
+const NODE_TYPE_ACCENT = {
+  script: '#34dfff',
+  runner: '#5cc8ff',
+  docker: '#84aaff',
+  deploy: '#58e3c3',
+  approval: '#ffc65b',
+  http: '#b092ff',
+  feishu: '#ff76c6',
+}
 const RUN_TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'unknown'])
 const isRunActive = (state) => !state || !RUN_TERMINAL_STATES.has(state)
+
+function StudioBrandMark() {
+  return h(
+    'svg',
+    { width: 30, height: 30, viewBox: '0 0 32 32', fill: 'none', 'aria-hidden': 'true', className: 'pl-brand-mark' },
+    h(
+      'defs',
+      null,
+      h(
+        'linearGradient',
+        { id: 'pl-studio-logo-grad', x1: '0', y1: '0', x2: '1', y2: '1' },
+        h('stop', { offset: '0%', stopColor: '#52f3ff' }),
+        h('stop', { offset: '100%', stopColor: '#7573ff' }),
+      ),
+    ),
+    h('path', {
+      d: 'M2 22l14 7.5L30 22M2 15l14 7.5L30 15',
+      stroke: 'url(#pl-studio-logo-grad)',
+      strokeWidth: '3.2',
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+    }),
+    h('path', { d: 'm1 9 15-8 15 8-15 8Z', fill: 'url(#pl-studio-logo-grad)' }),
+  )
+}
 
 function StateTag({ state }) {
   return h(Tag, { tone: STATE_TONE[state] ?? 'warn' }, STATE_LABEL[state] ?? state ?? '未知')
@@ -403,8 +435,10 @@ function FlowPill({ icon, label, tone = 'neutral' }) {
   return h(
     'div',
     { className: 'pl-flow-pill', 'data-tone': tone },
+    tone === 'end' && h('span', { className: 'pl-flow-pill-port pl-port-in', 'aria-hidden': 'true' }),
     h(Icon, { name: icon, size: 13 }),
     h('span', null, label),
+    tone === 'start' && h('span', { className: 'pl-flow-pill-port pl-port-out', 'aria-hidden': 'true' }),
   )
 }
 
@@ -431,6 +465,7 @@ function FlowConnector({ onAdd }) {
 
 function FlowNodeTile({ node, selected, snapshot, onClick }) {
   const definition = NODE_DEFINITIONS[node.type] ?? { label: node.type || '节点', icon: 'file', fields: [] }
+  const accent = NODE_TYPE_ACCENT[node.type] ?? '#84aaff'
   const missing = missingRequiredFields(node).length > 0
   const summary = nodeSummary(node, snapshot)
   const flags = []
@@ -443,10 +478,13 @@ function FlowNodeTile({ node, selected, snapshot, onClick }) {
     {
       type: 'button',
       className: 'pl-node-tile',
+      'data-type': node.type,
       'data-selected': selected ? 'true' : undefined,
+      style: { '--tile-accent': accent },
       onClick,
       title: `配置节点「${node.name}」`,
     },
+    h('span', { className: 'pl-tile-port pl-tile-port-in', 'aria-hidden': 'true' }),
     h(
       'span',
       { className: 'pl-node-tile-head' },
@@ -457,6 +495,7 @@ function FlowNodeTile({ node, selected, snapshot, onClick }) {
         h('strong', null, node.name || '未命名节点'),
         h('small', { className: 'pl-muted' }, definition.label),
       ),
+      h('span', { className: 'pl-node-tile-tail', 'aria-hidden': 'true' }, h(Icon, { name: 'chevron-right', size: 14 })),
     ),
     summary && h('span', { className: 'pl-node-summary' }, summary),
     (missing || flags.length > 0) &&
@@ -466,6 +505,7 @@ function FlowNodeTile({ node, selected, snapshot, onClick }) {
         missing && h(Tag, { tone: 'warn' }, '待配置'),
         flags.map((flag) => h('span', { key: flag, className: 'pl-mini-chip' }, flag)),
       ),
+    h('span', { className: 'pl-tile-port pl-tile-port-out', 'aria-hidden': 'true' }),
   )
 }
 
@@ -563,6 +603,8 @@ function PipelineFlow({ draft, snapshot, activeNodeId, onEdit, onAddNode, onOpen
       stages: current.stages.map((stage, index) => (index === stageIndex ? { ...stage, name } : stage)),
     }))
 
+  const totalNodes = stages.reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0)
+
   return h(
     'div',
     { className: 'pl-graph-wrap' },
@@ -570,115 +612,132 @@ function PipelineFlow({ draft, snapshot, activeNodeId, onEdit, onAddNode, onOpen
       'div',
       { className: 'pl-graph-head' },
       h(
-        'span',
-        { className: 'pl-muted' },
-        `${stages.length} 个阶段 · ${stages.reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0)} 个节点`,
+        'div',
+        { className: 'pl-graph-stats' },
+        h('span', { className: 'pl-studio-badge is-cyan' }, `${stages.length} 个阶段 · ${totalNodes} 个节点`),
+        h('span', { className: 'pl-muted' }, '按阶段从左到右编排主流程，点击任意节点在右侧工作面板配置参数。'),
       ),
-      h('span', { className: 'pl-muted' }, '阶段内节点按顺序执行，跨阶段也按顺序执行；点击节点在右侧抽屉中配置。'),
+      stages.length > 0 &&
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'pl-canvas-quick-add',
+            onClick: () => onAddStageAt(stages.length),
+          },
+          h(Icon, { name: 'plus', size: 13 }),
+          '追加阶段',
+        ),
     ),
     h(
       'div',
-      { className: 'pl-graph' },
-      h(FlowPill, { icon: 'play', label: '开始', tone: 'start' }),
-      stages.length === 0
-        ? h(
-            'div',
-            { className: 'pl-graph-empty' },
-            h(FlowConnector, null),
-            h(
-              'button',
-              { type: 'button', className: 'pl-add-stage', onClick: () => onAddStageAt(0) },
-              h(Icon, { name: 'plus', size: 14 }),
-              '添加阶段',
-            ),
-            h(FlowConnector, null),
-          )
-        : h(
-            React.Fragment,
-            null,
-            h(FlowConnector, { onAdd: () => onAddStageAt(0) }),
-            stages.map((stage, stageIndex) =>
+      { className: 'pl-flow-scroll' },
+      h(
+        'div',
+        { className: 'pl-graph', 'data-picker-open': activePicker !== null ? 'true' : undefined },
+        h(FlowPill, { icon: 'play', label: '开始', tone: 'start' }),
+        stages.length === 0
+          ? h(
+              'div',
+              { className: 'pl-graph-empty' },
+              h(FlowConnector, null),
               h(
-                React.Fragment,
-                { key: stageIndex },
+                'button',
+                { type: 'button', className: 'pl-add-stage', onClick: () => onAddStageAt(0) },
+                h(Icon, { name: 'plus', size: 14 }),
+                '添加阶段',
+              ),
+              h(FlowConnector, null),
+            )
+          : h(
+              React.Fragment,
+              null,
+              h(FlowConnector, { onAdd: () => onAddStageAt(0) }),
+              stages.map((stage, stageIndex) =>
                 h(
-                  'section',
-                  { className: 'pl-stage-box', 'aria-label': `阶段 ${stageIndex + 1}` },
+                  React.Fragment,
+                  { key: stageIndex },
                   h(
-                    'div',
-                    { className: 'pl-stage-head' },
-                    h('span', { className: 'pl-stage-index' }, String(stageIndex + 1).padStart(2, '0')),
-                    h('input', {
-                      className: 'pl-stage-name-input',
-                      'aria-label': `阶段 ${stageIndex + 1} 名称`,
-                      value: stage.name,
-                      placeholder: '阶段名称',
-                      onChange: (event) => renameStage(stageIndex, event.target.value),
-                    }),
-                    h('span', { className: 'pl-muted' }, `${stage.nodes?.length ?? 0} 个节点`),
-                    h(
-                      Btn,
-                      {
-                        appearance: 'ghost',
-                        icon: 'trash-2',
-                        onClick: () => {
-                          setPickerStage(null)
-                          onRemoveStage(stageIndex)
-                        },
-                        title: '删除阶段',
-                      },
-                      '删除阶段',
-                    ),
-                  ),
-                  h(
-                    'div',
-                    { className: 'pl-stage-nodes' },
-                    (stage.nodes ?? []).map((node) =>
-                      h(FlowNodeTile, {
-                        key: node.id,
-                        node,
-                        selected: node.id === activeNodeId,
-                        snapshot,
-                        onClick: () => onOpenNode(node.id),
-                      }),
-                    ),
+                    'section',
+                    { className: 'pl-stage-box', 'aria-label': `阶段 ${stageIndex + 1}` },
                     h(
                       'div',
-                      { className: 'pl-add-wrap' },
+                      { className: 'pl-stage-head' },
+                      h('span', { className: 'pl-stage-index' }, String(stageIndex + 1).padStart(2, '0')),
+                      h('input', {
+                        className: 'pl-stage-name-input',
+                        'aria-label': `阶段 ${stageIndex + 1} 名称`,
+                        value: stage.name,
+                        placeholder: '阶段名称',
+                        onChange: (event) => renameStage(stageIndex, event.target.value),
+                      }),
+                      h('span', { className: 'pl-stage-node-count' }, `${stage.nodes?.length ?? 0} 节点`),
                       h(
                         'button',
                         {
                           type: 'button',
-                          className: 'pl-add-tile',
-                          'data-active': activePicker === stageIndex ? 'true' : undefined,
-                          'aria-haspopup': 'menu',
-                          'aria-expanded': activePicker === stageIndex ? 'true' : 'false',
-                          onClick: () => setPickerStage((current) => (current === stageIndex ? null : stageIndex)),
-                        },
-                        h(Icon, { name: 'plus', size: 16 }),
-                        '添加节点',
-                      ),
-                      activePicker === stageIndex &&
-                        h(CapabilityPicker, {
-                          onPick: (type) => {
+                          className: 'pl-stage-remove-btn',
+                          onClick: () => {
                             setPickerStage(null)
-                            onAddNode(stageIndex, type)
+                            onRemoveStage(stageIndex)
                           },
+                          title: '删除阶段',
+                          'aria-label': '删除阶段',
+                        },
+                        h(Icon, { name: 'trash-2', size: 13 }),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'pl-stage-nodes' },
+                      (stage.nodes ?? []).map((node) =>
+                        h(FlowNodeTile, {
+                          key: node.id,
+                          node,
+                          selected: node.id === activeNodeId,
+                          snapshot,
+                          onClick: () => onOpenNode(node.id === activeNodeId ? null : node.id),
                         }),
+                      ),
+                      h(
+                        'div',
+                        { className: 'pl-add-wrap' },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pl-add-tile',
+                            'data-active': activePicker === stageIndex ? 'true' : undefined,
+                            'aria-haspopup': 'menu',
+                            'aria-expanded': activePicker === stageIndex ? 'true' : 'false',
+                            onClick: () => setPickerStage((current) => (current === stageIndex ? null : stageIndex)),
+                          },
+                          h(Icon, { name: 'plus', size: 15 }),
+                          '添加节点',
+                        ),
+                        activePicker === stageIndex &&
+                          h(CapabilityPicker, {
+                            onPick: (type) => {
+                              setPickerStage(null)
+                              onAddNode(stageIndex, type)
+                            },
+                          }),
+                      ),
                     ),
                   ),
+                  h(FlowConnector, { onAdd: () => onAddStageAt(stageIndex + 1) }),
                 ),
-                h(FlowConnector, { onAdd: () => onAddStageAt(stageIndex + 1) }),
               ),
             ),
-          ),
-      h(FlowPill, { icon: 'circle-check', label: '结束', tone: 'end' }),
+        h(FlowPill, { icon: 'circle-check', label: '结束', tone: 'end' }),
+      ),
     ),
   )
 }
 
 function NodeConfigDrawer({ node, pipeline, snapshot, onChange, onDelete, onClose }) {
   const definition = NODE_DEFINITIONS[node.type] ?? { label: node.type, icon: 'file', fields: [], description: '' }
+  const accent = NODE_TYPE_ACCENT[node.type] ?? '#84aaff'
   const allNodes = pipeline.stages.flatMap((stage, stageIndex) =>
     (stage.nodes ?? []).map((item) => ({ stageIndex, node: item })),
   )
@@ -693,145 +752,180 @@ function NodeConfigDrawer({ node, pipeline, snapshot, onChange, onDelete, onClos
     }))
 
   return h(
-    Drawer,
+    'aside',
     {
-      open: true,
-      title: '节点配置',
-      description: `${definition.label} · ${node.name || '未命名节点'}`,
-      onClose,
-      footer: h(
-        'div',
-        { className: 'pl-drawer-footer' },
-        h(Btn, { appearance: 'ghost', icon: 'trash-2', onClick: onDelete }, '删除节点'),
-        h(Btn, { appearance: 'primary', icon: 'check', onClick: onClose }, '完成'),
-      ),
+      className: 'pl-inspector-sheet',
+      'aria-label': '节点配置',
+      style: { '--sheet-accent': accent },
     },
     h(
       'div',
-      { className: 'pl-drawer-form' },
+      { className: 'pl-sheet-head' },
       h(
         'div',
-        { className: 'pl-drawer-card' },
-        h('span', { className: 'pl-node-icon' }, h(Icon, { name: definition.icon ?? 'file', size: 16 })),
+        { className: 'pl-sheet-title-wrap' },
+        h('span', { className: 'pl-sheet-mark' }, h(Icon, { name: definition.icon ?? 'file', size: 19 })),
         h(
           'div',
-          { className: 'pl-grow' },
-          h('strong', null, definition.label),
-          h('p', { className: 'pl-muted' }, definition.description),
-        ),
-      ),
-      h(Input, {
-        label: '节点名称',
-        value: node.name,
-        onChange: (value) => onChange((item) => ({ ...item, name: value })),
-      }),
-      h(
-        'section',
-        { className: 'pl-drawer-section' },
-        h('h3', null, '能力配置'),
-        (definition.fields ?? [])
-          .filter((field) => fieldVisible(field, node.params))
-          .map((field) => {
-            const control = nodeParamControl(field, node.params, snapshot, (value) =>
-              patchParam(field.key, value),
-            )
-            return h(
-              'div',
-              { key: field.key, className: field.type === 'textarea' ? 'pl-drawer-wide' : undefined },
-              control,
-            )
-          }),
-      ),
-      h(
-        'section',
-        { className: 'pl-drawer-section' },
-        h(
-          'h3',
-          null,
-          '上游依赖',
-          h('span', { className: 'pl-muted' }, '（留空时默认依赖上一阶段全部节点）'),
-        ),
-        h(
-          'div',
-          { className: 'pl-chip-row' },
-          allNodes
-            .filter((item) => item.node.id !== node.id)
-            .map((item) =>
-              h(
-                'label',
-                { key: item.node.id, className: 'pl-chip' },
-                h('input', {
-                  type: 'checkbox',
-                  checked: (node.dependsOn ?? []).includes(item.node.id),
-                  onChange: () => toggleDependency(item.node.id),
-                }),
-                `${item.node.name}${item.stageIndex === currentStageIndex ? '' : `（${pipeline.stages[item.stageIndex].name}）`}`,
-              ),
-            ),
-          (node.dependsOn ?? []).length > 0 &&
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'pl-chip pl-chip-reset',
-                onClick: () => onChange((item) => ({ ...item, dependsOn: [] })),
-              },
-              '恢复默认依赖',
-            ),
+          { className: 'pl-sheet-headings' },
+          h('h2', null, '节点配置'),
+          h('small', null, `${definition.label} · ${node.name || '未命名节点'}`),
         ),
       ),
       h(
-        'section',
-        { className: 'pl-drawer-section' },
-        h('h3', null, '执行选项'),
+        'button',
+        {
+          type: 'button',
+          className: 'pl-sheet-close',
+          title: '收起配置面板',
+          'aria-label': '收起配置面板',
+          onClick: onClose,
+        },
+        h(Icon, { name: 'x', size: 16 }),
+      ),
+    ),
+    h(
+      'div',
+      { className: 'pl-sheet-body' },
+      h(
+        'div',
+        { className: 'pl-drawer-form' },
         h(
           'div',
-          { className: 'pl-drawer-grid' },
+          { className: 'pl-drawer-card' },
+          h('span', { className: 'pl-node-icon' }, h(Icon, { name: definition.icon ?? 'file', size: 16 })),
           h(
             'div',
-            { className: 'pl-drawer-wide' },
-            h(Input, {
-              label: '条件执行 when（可选）',
-              value: node.when ?? '',
-              placeholder: "例如 vars.env == 'prod'",
-              onChange: (value) => onChange((item) => ({ ...item, when: value })),
-            }),
+            { className: 'pl-grow' },
+            h('strong', null, definition.label),
+            h('p', { className: 'pl-muted' }, definition.description),
           ),
-          h(Input, {
-            label: '超时（秒）',
-            type: 'number',
-            value: node.timeoutSeconds ?? 1200,
-            onChange: (value) =>
-              onChange((item) => ({ ...item, timeoutSeconds: value === '' ? '' : Number(value) })),
-          }),
-          h(Input, {
-            label: '重试次数（1–5）',
-            type: 'number',
-            value: node.retry?.maxAttempts ?? 1,
-            onChange: (value) =>
-              onChange((item) => ({
-                ...item,
-                retry: { ...(item.retry ?? {}), maxAttempts: value === '' ? '' : Number(value) },
-              })),
-          }),
-          h(Input, {
-            label: '重试间隔（秒）',
-            type: 'number',
-            value: node.retry?.intervalSeconds ?? 0,
-            onChange: (value) =>
-              onChange((item) => ({
-                ...item,
-                retry: { ...(item.retry ?? {}), intervalSeconds: value === '' ? '' : Number(value) },
-              })),
-          }),
-          h(SwitchRow, {
-            label: '失败继续',
-            hint: 'continueOnError：失败不阻断下游',
-            checked: node.continueOnError,
-            onChange: (checked) => onChange((item) => ({ ...item, continueOnError: checked })),
-          }),
+        ),
+        h(Input, {
+          label: '节点名称',
+          value: node.name,
+          onChange: (value) => onChange((item) => ({ ...item, name: value })),
+        }),
+        h(
+          'section',
+          { className: 'pl-drawer-section' },
+          h('h3', null, '能力配置'),
+          (definition.fields ?? [])
+            .filter((field) => fieldVisible(field, node.params))
+            .map((field) => {
+              const control = nodeParamControl(field, node.params, snapshot, (value) =>
+                patchParam(field.key, value),
+              )
+              return h(
+                'div',
+                { key: field.key, className: field.type === 'textarea' ? 'pl-drawer-wide' : undefined },
+                control,
+              )
+            }),
+        ),
+        h(
+          'section',
+          { className: 'pl-drawer-section' },
+          h(
+            'h3',
+            null,
+            '上游依赖',
+            h('span', { className: 'pl-muted' }, '（留空默认依赖上一阶段全部节点）'),
+          ),
+          h(
+            'div',
+            { className: 'pl-chip-row' },
+            allNodes.filter((item) => item.node.id !== node.id).length === 0
+              ? h('span', { className: 'pl-muted' }, '当前画布暂无其它前置节点可选。')
+              : allNodes
+                  .filter((item) => item.node.id !== node.id)
+                  .map((item) =>
+                    h(
+                      'label',
+                      { key: item.node.id, className: 'pl-chip' },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: (node.dependsOn ?? []).includes(item.node.id),
+                        onChange: () => toggleDependency(item.node.id),
+                      }),
+                      `${item.node.name}${item.stageIndex === currentStageIndex ? '' : `（${pipeline.stages[item.stageIndex].name}）`}`,
+                    ),
+                  ),
+            (node.dependsOn ?? []).length > 0 &&
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pl-chip pl-chip-reset',
+                  onClick: () => onChange((item) => ({ ...item, dependsOn: [] })),
+                },
+                '恢复默认依赖',
+              ),
+          ),
+        ),
+        h(
+          'section',
+          { className: 'pl-drawer-section' },
+          h('h3', null, '执行选项'),
+          h(
+            'div',
+            { className: 'pl-drawer-grid' },
+            h(
+              'div',
+              { className: 'pl-drawer-wide' },
+              h(Input, {
+                label: '条件执行 when（可选）',
+                value: node.when ?? '',
+                placeholder: "例如 vars.env == 'prod'",
+                onChange: (value) => onChange((item) => ({ ...item, when: value })),
+              }),
+            ),
+            h(Input, {
+              label: '超时（秒）',
+              type: 'number',
+              value: node.timeoutSeconds ?? 1200,
+              onChange: (value) =>
+                onChange((item) => ({ ...item, timeoutSeconds: value === '' ? '' : Number(value) })),
+            }),
+            h(Input, {
+              label: '重试次数（1–5）',
+              type: 'number',
+              value: node.retry?.maxAttempts ?? 1,
+              onChange: (value) =>
+                onChange((item) => ({
+                  ...item,
+                  retry: { ...(item.retry ?? {}), maxAttempts: value === '' ? '' : Number(value) },
+                })),
+            }),
+            h(Input, {
+              label: '重试间隔（秒）',
+              type: 'number',
+              value: node.retry?.intervalSeconds ?? 0,
+              onChange: (value) =>
+                onChange((item) => ({
+                  ...item,
+                  retry: { ...(item.retry ?? {}), intervalSeconds: value === '' ? '' : Number(value) },
+                })),
+            }),
+            h(
+              'div',
+              { className: 'pl-drawer-wide' },
+              h(SwitchRow, {
+                label: '失败继续',
+                hint: 'continueOnError：失败不阻断下游',
+                checked: node.continueOnError,
+                onChange: (checked) => onChange((item) => ({ ...item, continueOnError: checked })),
+              }),
+            ),
+          ),
         ),
       ),
+    ),
+    h(
+      'div',
+      { className: 'pl-sheet-footer' },
+      h(Btn, { appearance: 'ghost', icon: 'trash-2', onClick: onDelete }, '删除节点'),
+      h(Btn, { appearance: 'primary', icon: 'check', onClick: onClose }, '完成'),
     ),
   )
 }
@@ -1061,6 +1155,8 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
       Dialog,
       {
         open: true,
+        className: 'pl-studio-modal',
+        rootClassName: 'pl-studio-modal-root',
         title: `立即运行 · ${runTarget.pipeline.name}`,
         width: 520,
         size: 'md',
@@ -1089,15 +1185,28 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         ),
         h(
           'div',
-          { className: 'pl-row' },
-          h(Btn, { appearance: 'primary', icon: 'play', onClick: confirmRun, disabled: busy }, '立即运行'),
+          { className: 'pl-row pl-modal-actions' },
           h(Btn, { appearance: 'ghost', onClick: () => setRunTarget(null), disabled: busy }, '取消'),
+          h(Btn, { appearance: 'primary', icon: 'play', onClick: confirmRun, disabled: busy }, '立即运行'),
         ),
       ),
     )
 
   // ---- 列表视图 ----
   if (!draft) {
+    const runHistory = snapshot?.runHistory ?? []
+    const runners = snapshot?.runners ?? []
+    const totalStages = pipelines.reduce((sum, p) => sum + (p.stages?.length ?? 0), 0)
+    const totalNodes = pipelines.reduce(
+      (sum, p) => sum + (p.stages ?? []).reduce((acc, s) => acc + (s.nodes?.length ?? 0), 0),
+      0,
+    )
+    const activeRuns = runHistory.filter((item) => isRunActive(item.state)).length
+    const succeededRuns = runHistory.filter((item) => item.state === 'succeeded').length
+    const failedRuns = runHistory.filter((item) => item.state === 'failed').length
+    const verifiedRunners = runners.filter((item) => item.verified).length
+    const successRate = runHistory.length > 0 ? `${Math.round((succeededRuns / runHistory.length) * 100)}%` : '—'
+
     const listBanner = h(
       React.Fragment,
       null,
@@ -1106,26 +1215,58 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
     )
     return h(
       'div',
-      { className: 'pl-list-page' },
+      { className: 'pl-list-page pl-studio-section' },
       listBanner,
       h(
         'div',
         { className: 'pl-row pl-row-between pl-list-head' },
         h(
           'div',
-          null,
+          { className: 'pl-list-head-copy' },
           h('h2', { className: 'pl-section-title' }, `流水线（${pipelines.length}）`),
-          h('p', { className: 'pl-muted' }, '从列表立即运行已保存的流水线，或进入设置编辑基础信息、变量与流程配置。'),
+          h('p', { className: 'pl-muted' }, '可视化编排阶段与节点，随时触发运行并在状态图中实时追踪执行流向与日志。'),
         ),
         h(Btn, { appearance: 'primary', icon: 'plus', onClick: startNew, disabled: busy }, '新建流水线'),
+      ),
+      h(
+        'div',
+        { className: 'pl-kpi-grid', 'aria-label': '工作台概览' },
+        h(
+          'div',
+          { className: 'pl-kpi-card', style: { '--kpi-accent': '#34dfff' } },
+          h('span', { className: 'pl-kpi-label' }, '流水线资产'),
+          h('strong', { className: 'pl-kpi-value' }, String(pipelines.length)),
+          h('small', { className: 'pl-kpi-sub' }, `${totalStages} 个阶段 · ${totalNodes} 个节点`),
+        ),
+        h(
+          'div',
+          { className: 'pl-kpi-card', style: { '--kpi-accent': '#84aaff' } },
+          h('span', { className: 'pl-kpi-label' }, '累计运行'),
+          h('strong', { className: 'pl-kpi-value' }, String(runHistory.length)),
+          h('small', { className: 'pl-kpi-sub' }, activeRuns > 0 ? `${activeRuns} 条正在活跃执行` : '当前无活跃运行'),
+        ),
+        h(
+          'div',
+          { className: 'pl-kpi-card', style: { '--kpi-accent': '#58e3c3' } },
+          h('span', { className: 'pl-kpi-label' }, '执行成功率'),
+          h('strong', { className: 'pl-kpi-value' }, successRate),
+          h('small', { className: 'pl-kpi-sub' }, `成功 ${succeededRuns} · 失败 ${failedRuns}`),
+        ),
+        h(
+          'div',
+          { className: 'pl-kpi-card', style: { '--kpi-accent': '#b092ff' } },
+          h('span', { className: 'pl-kpi-label' }, 'Runner 机器'),
+          h('strong', { className: 'pl-kpi-value' }, String(runners.length)),
+          h('small', { className: 'pl-kpi-sub' }, `已验证指纹 ${verifiedRunners} 台`),
+        ),
       ),
       !pipelines.length
         ? h(
             'div',
-            { className: 'pl-card' },
+            { className: 'pl-card pl-empty-card' },
             h(Empty, {
               title: '还没有保存的流水线',
-              message: '点击「新建流水线」，在流程配置中添加阶段与节点。',
+              message: '点击「新建流水线」，在可视化画布中自由编排阶段与节点能力。',
               action: h(Btn, { appearance: 'primary', icon: 'plus', onClick: startNew }, '新建流水线'),
             }),
           )
@@ -1135,7 +1276,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
             h(
               'div',
               { className: 'pl-pipeline-table-head', role: 'row' },
-              h('span', { role: 'columnheader' }, '流水线'),
+              h('span', { role: 'columnheader' }, '流水线与阶段拓扑'),
               h('span', { role: 'columnheader' }, '最近运行'),
               h('span', { role: 'columnheader' }, '触发时间'),
               h('span', { role: 'columnheader', className: 'pl-align-end' }, '操作'),
@@ -1144,18 +1285,43 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
               const latest = latestRuns.get(pipeline.id)
               const stages = pipeline.stages ?? []
               const nodeCount = stages.reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0)
+              const varCount = (pipeline.variables ?? []).length
               return h(
                 'div',
                 { key: pipeline.id, className: 'pl-pipeline-row', role: 'row', 'data-testid': `cicd-pipeline-row-${pipeline.id}` },
                 h(
                   'div',
-                  { className: 'pl-pipeline-main', role: 'cell' },
-                  h('strong', { className: 'pl-pipeline-name' }, pipeline.name),
-                  pipeline.description && h('span', { className: 'pl-muted pl-pipeline-desc' }, pipeline.description),
+                  { className: 'pl-pipeline-cell-lead', role: 'cell' },
+                  h('span', { className: 'pl-row-mark', 'aria-hidden': 'true' }, h(Icon, { name: 'git-branch', size: 17 })),
                   h(
-                    'span',
-                    { className: 'pl-muted' },
-                    `${stages.length} 个阶段 · ${nodeCount} 个节点 · 更新于 ${formatTime(pipeline.updatedAt)}`,
+                    'div',
+                    { className: 'pl-pipeline-main' },
+                    h('strong', { className: 'pl-pipeline-name' }, pipeline.name),
+                    pipeline.description && h('span', { className: 'pl-muted pl-pipeline-desc' }, pipeline.description),
+                    h(
+                      'span',
+                      { className: 'pl-muted pl-pipeline-meta' },
+                      `${stages.length} 个阶段 · ${nodeCount} 个节点${varCount ? ` · ${varCount} 个变量` : ''} · 更新于 ${formatTime(pipeline.updatedAt)}`,
+                    ),
+                    stages.length > 0 &&
+                      h(
+                        'div',
+                        { className: 'pl-stage-topo', 'aria-hidden': 'true' },
+                        stages.slice(0, 4).map((stage, idx) =>
+                          h(
+                            React.Fragment,
+                            { key: idx },
+                            idx > 0 && h('span', { className: 'pl-stage-topo-arrow' }, '→'),
+                            h(
+                              'span',
+                              { className: 'pl-stage-topo-chip' },
+                              h('b', null, String(idx + 1).padStart(2, '0')),
+                              stage.name || `阶段 ${idx + 1}`,
+                            ),
+                          ),
+                        ),
+                        stages.length > 4 && h('span', { className: 'pl-stage-topo-more' }, `+${stages.length - 4}`),
+                      ),
                   ),
                 ),
                 h(
@@ -1213,94 +1379,146 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
     )
   }
 
-  // ---- 详情视图 ----
+  // ---- 详情编排工作台视图 ----
   const activeNode = activeNodeId
     ? draft.stages.flatMap((stage) => stage.nodes ?? []).find((node) => node.id === activeNodeId) ?? null
     : null
+  const draftStageCount = (draft.stages ?? []).length
+  const draftNodeCount = (draft.stages ?? []).reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0)
+  const draftVarCount = (draft.variables ?? []).length
+  const sourceKindLabel = {
+    none: '空运行工作区',
+    local: '本地目录快照',
+    github: 'GitHub 仓库克隆',
+  }[draft.source?.kind ?? 'none'] ?? '空运行工作区'
 
   const basicPane = h(
     'div',
-    { className: 'pl-tab-pane' },
+    { className: 'pl-tab-pane pl-basic-layout' },
     h(
-      'section',
-      { className: 'pl-card' },
-      h('h3', { className: 'pl-section-title' }, '基本信息'),
+      'div',
+      { className: 'pl-basic-main' },
       h(
-        'div',
-        { className: 'pl-grid' },
-        h(Input, {
-          label: '流水线名称',
-          value: draft.name,
-          onChange: (value) => edit((current) => ({ ...current, name: value })),
-        }),
-        h(Input, {
-          label: '最大并行节点数（1–16）',
-          type: 'number',
-          value: draft.maxParallelNodes,
-          onChange: (value) => edit((current) => ({ ...current, maxParallelNodes: value === '' ? '' : Number(value) })),
-        }),
+        'section',
+        { className: 'pl-card' },
+        h('h3', { className: 'pl-section-title' }, '基本信息'),
         h(
           'div',
-          { className: 'pl-field-wide' },
-          h(Area, {
-            label: '描述（可选）',
-            value: draft.description,
-            rows: 2,
-            onChange: (value) => edit((current) => ({ ...current, description: value })),
+          { className: 'pl-grid' },
+          h(Input, {
+            label: '流水线名称',
+            value: draft.name,
+            placeholder: '例如：生产服务构建与门禁发布',
+            onChange: (value) => edit((current) => ({ ...current, name: value })),
           }),
+          h(Input, {
+            label: '最大并行节点数（1–16）',
+            type: 'number',
+            value: draft.maxParallelNodes,
+            onChange: (value) => edit((current) => ({ ...current, maxParallelNodes: value === '' ? '' : Number(value) })),
+          }),
+          h(
+            'div',
+            { className: 'pl-field-wide' },
+            h(Area, {
+              label: '描述（可选）',
+              value: draft.description,
+              placeholder: '说明该流水线的目标环境、触发时机或交付产物',
+              rows: 2,
+              onChange: (value) => edit((current) => ({ ...current, description: value })),
+            }),
+          ),
+        ),
+      ),
+      h(
+        'section',
+        { className: 'pl-card' },
+        h('h3', { className: 'pl-section-title' }, '代码来源'),
+        h(
+          'div',
+          { className: 'pl-grid' },
+          h(SelectBox, {
+            label: '代码来源',
+            value: draft.source?.kind ?? 'none',
+            options: [
+              { value: 'none', label: '不使用代码来源' },
+              { value: 'local', label: '本地目录快照' },
+              { value: 'github', label: 'GitHub 仓库' },
+            ],
+            onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, kind: value } })),
+          }),
+          draft.source?.kind === 'local' &&
+            h(Input, {
+              label: '本地项目目录（绝对路径）',
+              value: draft.source.directory,
+              placeholder: 'D:/projects/app',
+              onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, directory: value } })),
+            }),
+          draft.source?.kind === 'github' &&
+            h(Input, {
+              label: 'GitHub 仓库地址',
+              value: draft.source.repository,
+              placeholder: 'https://github.com/org/repo',
+              onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, repository: value } })),
+            }),
+          draft.source?.kind === 'github' &&
+            h(Input, {
+              label: '分支或标签',
+              value: draft.source.ref,
+              placeholder: 'main',
+              onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, ref: value } })),
+            }),
+        ),
+        h(
+          'p',
+          { className: 'pl-muted' },
+          '启用代码来源时，运行前会把源码准备到本次运行的共享工作区；节点在工作区内执行。',
         ),
       ),
     ),
     h(
-      'section',
-      { className: 'pl-card' },
-      h('h3', { className: 'pl-section-title' }, '代码来源'),
+      'aside',
+      { className: 'pl-blueprint-card', 'aria-label': '流水线配置摘要' },
       h(
         'div',
-        { className: 'pl-grid' },
-        h(SelectBox, {
-          label: '代码来源',
-          value: draft.source?.kind ?? 'none',
-          options: [
-            { value: 'none', label: '不使用代码来源' },
-            { value: 'local', label: '本地目录快照' },
-            { value: 'github', label: 'GitHub 仓库' },
-          ],
-          onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, kind: value } })),
-        }),
-        draft.source?.kind === 'local' &&
-          h(Input, {
-            label: '本地项目目录（绝对路径）',
-            value: draft.source.directory,
-            placeholder: 'D:/projects/app',
-            onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, directory: value } })),
-          }),
-        draft.source?.kind === 'github' &&
-          h(Input, {
-            label: 'GitHub 仓库地址',
-            value: draft.source.repository,
-            placeholder: 'https://github.com/org/repo',
-            onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, repository: value } })),
-          }),
-        draft.source?.kind === 'github' &&
-          h(Input, {
-            label: '分支或标签',
-            value: draft.source.ref,
-            placeholder: 'main',
-            onChange: (value) => edit((current) => ({ ...current, source: { ...current.source, ref: value } })),
-          }),
+        { className: 'pl-blueprint-head' },
+        h('span', { className: 'pl-sheet-mark' }, h(Icon, { name: 'git-branch', size: 18 })),
+        h(
+          'div',
+          null,
+          h('strong', null, '流水线蓝图概览'),
+          h('small', { className: 'pl-muted' }, draft.id ? `已保存 · ${draft.id}` : '草稿尚未保存'),
+        ),
       ),
       h(
-        'p',
-        { className: 'pl-muted' },
-        '启用代码来源时，运行前会把源码准备到本次运行的共享工作区；节点在工作区内执行。',
+        'div',
+        { className: 'pl-blueprint-parts' },
+        h('div', null, h('span', null, '编排阶段'), h('b', null, `${draftStageCount} 阶段`)),
+        h('div', null, h('span', null, '执行节点'), h('b', null, `${draftNodeCount} 节点`)),
+        h('div', null, h('span', null, '运行变量'), h('b', null, `${draftVarCount} 项`)),
+      ),
+      h(
+        'div',
+        { className: 'pl-blueprint-rows' },
+        h('div', { className: 'pl-blueprint-row' }, h('span', null, '代码工作区'), h('b', null, sourceKindLabel)),
+        h('div', { className: 'pl-blueprint-row' }, h('span', null, '并行度上限'), h('b', null, `${draft.maxParallelNodes ?? 4} 并发`)),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'pl-blueprint-jump',
+          onClick: () => setDetailTab('flow'),
+        },
+        h('span', null, '前往可视化流程画布编排节点'),
+        h(Icon, { name: 'arrow-right', size: 15 }),
       ),
     ),
   )
 
   const variablesPane = h(
     'div',
-    { className: 'pl-tab-pane' },
+    { className: 'pl-tab-pane pl-vars-layout' },
     h(
       'div',
       { className: 'pl-row pl-row-between' },
@@ -1332,11 +1550,22 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
       ),
     ),
     !(draft.variables ?? []).length
-      ? h('div', { className: 'pl-card' }, h('p', { className: 'pl-muted' }, '暂无变量。添加后可在运行流水线时填写本次使用的值。'))
+      ? h('div', { className: 'pl-card pl-empty-card' }, h('p', { className: 'pl-muted' }, '暂无变量。添加后可在运行流水线时填写本次使用的值。'))
       : (draft.variables ?? []).map((variable, index) =>
           h(
             'div',
-            { key: index, className: 'pl-card' },
+            { key: index, className: 'pl-card pl-var-card' },
+            h(
+              'div',
+              { className: 'pl-var-card-head' },
+              h(
+                'span',
+                { className: 'pl-var-expr pl-code' },
+                h(Icon, { name: variable.secret ? 'lock-keyhole' : 'key-round', size: 13 }),
+                `\${{ vars.${variable.name || 'name'} }}`,
+              ),
+              variable.secret && h(Tag, { tone: 'warn' }, '密钥自动脱敏'),
+            ),
             h(
               'div',
               { className: 'pl-var-row' },
@@ -1404,80 +1633,21 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
 
   const flowPane = h(
     'div',
-    { className: 'pl-tab-pane pl-tab-flow' },
-    h(PipelineFlow, {
-      draft,
-      snapshot,
-      activeNodeId,
-      onEdit: edit,
-      onAddNode: addNode,
-      onOpenNode: setActiveNodeId,
-      onRemoveStage: removeStage,
-      onAddStageAt: addStageAt,
-    }),
-  )
-
-  return h(
-    'div',
-    { className: 'pl-detail' },
+    { className: 'pl-flow-workbench' },
     h(
       'div',
-      { className: 'pl-detail-head' },
-      h(Btn, { appearance: 'ghost', icon: 'arrow-left', onClick: requestBack, disabled: busy }, '返回列表'),
-      h(
-        'div',
-        { className: 'pl-detail-title' },
-        h('h2', null, draft.id ? draft.name || '未命名流水线' : '新建流水线'),
-        h(
-          'span',
-          { className: 'pl-muted' },
-          draft.id
-            ? `ID ${draft.id} · 更新于 ${formatTime(draft.updatedAt)}`
-            : '保存后可在流水线列表立即运行',
-        ),
-        dirty && h(Tag, { tone: 'warn' }, '有未保存修改'),
-      ),
-      h(
-        'div',
-        { className: 'pl-row' },
-        h(Btn, { icon: 'check', onClick: validate, disabled: busy }, '校验'),
-        h(Btn, { appearance: 'primary', onClick: save, disabled: busy }, '保存'),
-        h(Btn, { appearance: 'primary', icon: 'play', onClick: runFromEditor, disabled: busy }, '运行'),
-        draft.id &&
-          h(
-            Btn,
-            { appearance: 'ghost', icon: 'trash-2', onClick: () => setConfirmDelete(true), disabled: busy },
-            '删除',
-          ),
-      ),
+      { className: 'pl-flow-canvas-pane' },
+      h(PipelineFlow, {
+        draft,
+        snapshot,
+        activeNodeId,
+        onEdit: edit,
+        onAddNode: addNode,
+        onOpenNode: setActiveNodeId,
+        onRemoveStage: removeStage,
+        onAddStageAt: addStageAt,
+      }),
     ),
-    error && h(Banner, { tone: 'error' }, error),
-    notice && h(Banner, { tone: 'success' }, notice),
-    validation?.errors?.length > 0 &&
-      h(
-        Banner,
-        { tone: 'error' },
-        h(
-          'ul',
-          { style: { margin: 0, paddingInlineStart: 18 } },
-          validation.errors.map((item, index) =>
-            h('li', { key: index }, `${item.path ? `${item.path}: ` : ''}${item.message}`),
-          ),
-        ),
-      ),
-    h(Tabs, {
-      className: 'pl-detail-tabs',
-      activeKey: detailTab,
-      onChange: (key) => {
-        setDetailTab(key)
-        if (key !== 'flow') setActiveNodeId(null)
-      },
-      items: [
-        { key: 'basic', label: '基础信息', children: basicPane },
-        { key: 'variables', label: '变量设置', children: variablesPane },
-        { key: 'flow', label: '流程配置', children: flowPane },
-      ],
-    }),
     activeNode &&
       h(NodeConfigDrawer, {
         node: activeNode,
@@ -1487,6 +1657,92 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         onDelete: () => removeNode(activeNode.id),
         onClose: () => setActiveNodeId(null),
       }),
+  )
+
+  const detailTabItems = [
+    ['basic', '基础信息'],
+    ['variables', '变量设置'],
+    ['flow', '流程配置'],
+  ]
+
+  return h(
+    'div',
+    { className: 'pl-detail pl-editor-studio' },
+    h(
+      'div',
+      { className: 'pl-editor-bar' },
+      h(
+        'div',
+        { className: 'pl-editor-bar-left' },
+        h(Btn, { appearance: 'ghost', icon: 'arrow-left', onClick: requestBack, disabled: busy }, '返回列表'),
+        h(
+          'div',
+          { className: 'pl-detail-title' },
+          h('h2', null, draft.id ? draft.name || '未命名流水线' : '新建流水线'),
+          h(
+            'span',
+            { className: 'pl-studio-badge' },
+            draft.id ? '已保存' : '草稿',
+          ),
+          dirty && h(Tag, { tone: 'warn' }, '有未保存修改'),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'pl-editor-seg', role: 'tablist', 'aria-label': '流水线编辑页签' },
+        detailTabItems.map(([key, label]) =>
+          h(
+            'button',
+            {
+              key,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': detailTab === key ? 'true' : 'false',
+              className: 'pl-editor-seg-btn',
+              'data-active': detailTab === key ? 'true' : undefined,
+              onClick: () => {
+                setDetailTab(key)
+                if (key !== 'flow') setActiveNodeId(null)
+              },
+            },
+            label,
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'pl-row pl-editor-ops' },
+        h(Btn, { icon: 'check', onClick: validate, disabled: busy }, '校验'),
+        h(Btn, { appearance: 'secondary-outline', onClick: save, disabled: busy }, '保存'),
+        h(Btn, { appearance: 'primary', icon: 'play', onClick: runFromEditor, disabled: busy }, '运行'),
+        draft.id &&
+          h(
+            Btn,
+            { appearance: 'ghost', icon: 'trash-2', onClick: () => setConfirmDelete(true), disabled: busy },
+            '删除',
+          ),
+      ),
+    ),
+    (error || notice || validation?.errors?.length > 0) &&
+      h(
+        'div',
+        { className: 'pl-editor-notices' },
+        error && h(Banner, { tone: 'error' }, error),
+        notice && h(Banner, { tone: 'success' }, notice),
+        validation?.errors?.length > 0 &&
+          h(
+            Banner,
+            { tone: 'error' },
+            h(
+              'ul',
+              { style: { margin: 0, paddingInlineStart: 18 } },
+              validation.errors.map((item, index) =>
+                h('li', { key: index }, `${item.path ? `${item.path}: ` : ''}${item.message}`),
+              ),
+            ),
+          ),
+      ),
+    detailTab === 'basic' ? basicPane : detailTab === 'variables' ? variablesPane : flowPane,
     confirmDelete &&
       h(
         ConfirmDialog,
@@ -1531,7 +1787,9 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
 // ---- 运行记录 ----------------------------------------------------------------
 
 const RUN_GRAPH_LEGEND = ['running', 'waiting_approval', 'succeeded', 'failed', 'skipped', 'cancelled', 'pending']
-const RUN_GRAPH_PARTICLES = [0, 1, 2]
+const RUN_GRAPH_EDGE_TONES = ['flow', 'done', 'error', 'blocked', 'idle', 'muted']
+const RUN_GRAPH_PARTICLES = [0, 1, 2, 3]
+const RUN_GRAPH_EDGE_DURATION = { flow: 1.05, done: 2.8 }
 
 function prefersReducedMotion() {
   return (
@@ -1541,11 +1799,11 @@ function prefersReducedMotion() {
   )
 }
 
-function runNodeDurationText(node) {
+function runNodeDurationText(node, nowMs = Date.now()) {
   if (node.durationMs !== undefined && node.durationMs !== null) return formatDuration(node.durationMs)
-  if (node.state === 'running' && node.startedAt) {
+  if ((node.state === 'running' || node.state === 'waiting_approval') && node.startedAt) {
     const started = Date.parse(node.startedAt)
-    if (Number.isFinite(started)) return formatDuration(Math.max(0, Date.now() - started))
+    if (Number.isFinite(started)) return formatDuration(Math.max(0, nowMs - started))
   }
   return ''
 }
@@ -1554,18 +1812,28 @@ function pillStyle(rect) {
   return { left: rect.x, top: rect.y, width: rect.width, height: rect.height }
 }
 
-function RunGraphNode({ node, position, selected, onSelect }) {
+function stateGlyphName(state) {
+  if (state === 'succeeded') return 'check'
+  if (state === 'failed') return 'circle-alert'
+  if (state === 'waiting_approval') return 'shield-alert'
+  if (state === 'cancelled' || state === 'skipped') return 'minus'
+  return null
+}
+
+function RunGraphNode({ node, position, selected, nowMs, onSelect }) {
   const definition = NODE_DEFINITIONS[node.type]
   const state = node.state ?? 'unknown'
   const stateLabel = STATE_LABEL[state] ?? state
-  const duration = runNodeDurationText(node)
-  const meta = [definition?.label ?? node.type, node.stageName].filter(Boolean).join(' · ')
+  const duration = runNodeDurationText(node, nowMs)
+  const meta = definition?.label ?? node.type
+  const glyph = stateGlyphName(state)
   return h(
     'button',
     {
       type: 'button',
       className: 'pl-rg-node',
       'data-state': state,
+      'data-type': node.type,
       'data-selected': selected ? 'true' : undefined,
       'aria-pressed': selected ? 'true' : 'false',
       'aria-label': `节点 ${node.name}，状态 ${stateLabel}`,
@@ -1578,21 +1846,36 @@ function RunGraphNode({ node, position, selected, onSelect }) {
       'span',
       { className: 'pl-rg-node-head' },
       h('span', { className: 'pl-rg-node-icon' }, h(Icon, { name: definition?.icon ?? 'file', size: 15 })),
-      h('span', { className: 'pl-rg-node-name' }, node.name),
+      h(
+        'span',
+        { className: 'pl-rg-node-title' },
+        h('span', { className: 'pl-rg-node-name' }, node.name),
+        h('span', { className: 'pl-rg-node-meta' }, meta),
+      ),
     ),
-    h('span', { className: 'pl-rg-node-meta' }, meta),
     h(
       'span',
       { className: 'pl-rg-node-foot' },
-      h('span', { className: 'pl-rg-state', 'data-state': state }, stateLabel),
-      duration && h('span', { className: 'pl-rg-node-duration' }, duration),
-      node.attempts > 1 && h('span', { className: 'pl-rg-node-duration' }, `×${node.attempts}`),
+      h(
+        'span',
+        { className: 'pl-rg-state', 'data-state': state },
+        glyph && h('span', { className: 'pl-rg-state-icon', 'aria-hidden': 'true' }, h(Icon, { name: glyph, size: 11 })),
+        stateLabel,
+      ),
+      h(
+        'span',
+        { className: 'pl-rg-node-badges' },
+        node.attempts > 1 && h('span', { className: 'pl-rg-node-attempt' }, `×${node.attempts}`),
+        duration && h('span', { className: 'pl-rg-node-duration' }, duration),
+      ),
     ),
   )
 }
 
-function RunGraphView({ run, selectedNodeId, onSelectNode }) {
+function RunGraphView({ run, selectedNodeId, onSelectNode, zoom, nowMs, onScaleChange }) {
   const wrapRef = useRef(null)
+  const rawId = useId()
+  const svgPrefix = useMemo(() => `pl-rg-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId])
   const [availableWidth, setAvailableWidth] = useState(0)
   useEffect(() => {
     const element = wrapRef.current
@@ -1611,15 +1894,37 @@ function RunGraphView({ run, selectedNodeId, onSelectNode }) {
   const nodes = run?.nodes ?? []
   const layout = useMemo(() => layoutRunGraph(nodes), [nodes])
   const positions = useMemo(() => new Map(layout.nodes.map((item) => [item.id, item])), [layout])
+  const edges = useMemo(
+    () => layout.edges.map((edge, index) => ({ ...edge, gradId: `${svgPrefix}-grad-${index}` })),
+    [layout, svgPrefix],
+  )
   const reducedMotion = prefersReducedMotion()
+
+  const fitScale = useMemo(() => {
+    const rawScale = availableWidth > 0 ? (availableWidth - 20) / layout.width : 1
+    return Math.min(1, Math.max(0.58, rawScale))
+  }, [availableWidth, layout.width])
+  const scale = zoom === null || zoom === undefined ? fitScale : Math.min(1.5, Math.max(0.5, zoom))
+
+  useEffect(() => {
+    onScaleChange?.(scale, fitScale)
+  }, [scale, fitScale, onScaleChange])
 
   if (!nodes.length) return h('p', { className: 'pl-muted' }, '本次运行没有节点。')
 
-  const rawScale = availableWidth > 0 ? (availableWidth - 4) / layout.width : 1
-  const scale = Math.min(1, Math.max(0.58, rawScale))
+  const startIcon = layout.start.tone === 'error' ? 'circle-alert' : 'play'
+  const endIcon =
+    layout.end.tone === 'error' ? 'circle-alert' : layout.end.tone === 'flow' ? 'activity' : 'circle-check'
+
   return h(
     'div',
-    { ref: wrapRef, className: 'pl-rg-view', role: 'group', 'aria-label': '节点运行状态图' },
+    {
+      ref: wrapRef,
+      className: 'pl-rg-view',
+      'data-run-state': run?.state ?? 'pending',
+      role: 'group',
+      'aria-label': '节点运行状态图',
+    },
     h(
       'div',
       { className: 'pl-rg-scroll' },
@@ -1635,6 +1940,36 @@ function RunGraphView({ run, selectedNodeId, onSelectNode }) {
             className: 'pl-rg-stage',
             style: { width: layout.width, height: layout.height, transform: `scale(${scale})` },
           },
+          layout.stages.map((stage) =>
+            h('div', {
+              key: `box-${stage.key}`,
+              className: 'pl-rg-stagebox',
+              'data-state': stage.state,
+              'aria-hidden': 'true',
+              style: { left: stage.x, top: stage.y, width: stage.width, height: stage.height },
+            }),
+          ),
+          layout.stages.map((stage) =>
+            h(
+              'div',
+              {
+                key: `head-${stage.key}`,
+                className: 'pl-rg-stagehead',
+                'data-state': stage.state,
+                style: {
+                  left: stage.header.x,
+                  top: stage.header.y,
+                  width: stage.header.width,
+                  height: stage.header.height,
+                },
+                title: `${stage.name}：已完成 ${stage.counts.succeeded} / 共 ${stage.counts.total} 个节点`,
+              },
+              h('span', { className: 'pl-rg-stage-index' }, stage.label),
+              h('span', { className: 'pl-rg-stage-sep' }, '/'),
+              h('span', { className: 'pl-rg-stage-name' }, stage.name),
+              h('span', { className: 'pl-rg-stage-count' }, `${stage.counts.succeeded}/${stage.counts.total}`),
+            ),
+          ),
           h(
             'svg',
             {
@@ -1644,25 +1979,89 @@ function RunGraphView({ run, selectedNodeId, onSelectNode }) {
               viewBox: `0 0 ${layout.width} ${layout.height}`,
               'aria-hidden': 'true',
             },
-            layout.edges.map((edge) => {
+            h(
+              'defs',
+              null,
+              RUN_GRAPH_EDGE_TONES.map((tone) =>
+                h(
+                  'marker',
+                  {
+                    key: tone,
+                    id: `${svgPrefix}-arrow-${tone}`,
+                    className: 'pl-rg-arrow',
+                    'data-tone': tone,
+                    viewBox: '0 0 10 10',
+                    refX: '8.4',
+                    refY: '5',
+                    markerWidth: '7.5',
+                    markerHeight: '7.5',
+                    markerUnits: 'userSpaceOnUse',
+                    orient: 'auto',
+                  },
+                  h('path', {
+                    d: 'M 2.2 1.8 L 8.4 5 L 2.2 8.2',
+                    fill: 'none',
+                    strokeWidth: '1.75',
+                    strokeLinecap: 'round',
+                    strokeLinejoin: 'round',
+                  }),
+                ),
+              ),
+              edges.map((edge) =>
+                h(
+                  'linearGradient',
+                  {
+                    key: edge.id,
+                    id: edge.gradId,
+                    className: 'pl-rg-edge-grad',
+                    'data-tone': edge.tone,
+                    gradientUnits: 'userSpaceOnUse',
+                    x1: edge.gradient.x1,
+                    y1: edge.gradient.y1,
+                    x2: edge.gradient.x2,
+                    y2: edge.gradient.y2,
+                  },
+                  h('stop', { offset: '0%', className: 'pl-rg-stop-1' }),
+                  h('stop', { offset: '50%', className: 'pl-rg-stop-2' }),
+                  h('stop', { offset: '100%', className: 'pl-rg-stop-3' }),
+                ),
+              ),
+            ),
+            edges.map((edge) => {
               const animated = runGraphEdgeAnimated(edge.tone) && !reducedMotion
+              const duration = RUN_GRAPH_EDGE_DURATION[edge.tone] ?? 1.5
+              const stroke = { stroke: `url(#${edge.gradId})` }
+              const arrow = `url(#${svgPrefix}-arrow-${edge.tone})`
+              const fromPt = edge.fromPoint ?? { x: edge.gradient.x1, y: edge.gradient.y1 }
               return h(
                 'g',
-                { key: edge.id, className: 'pl-rg-edge', 'data-tone': edge.tone },
-                h('path', { className: 'pl-rg-edge-halo', d: edge.path }),
-                h('path', { className: 'pl-rg-edge-line', d: edge.path }),
+                { key: edge.id, className: 'pl-rg-edge', 'data-tone': edge.tone, 'data-route': edge.route },
+                h('path', { className: 'pl-rg-edge-halo', d: edge.path, style: stroke }),
+                h('path', {
+                  className: 'pl-rg-edge-line',
+                  d: edge.path,
+                  style: stroke,
+                  markerEnd: arrow,
+                }),
+                animated && h('path', { className: 'pl-rg-edge-dash', d: edge.path, style: stroke }),
+                h('circle', {
+                  className: 'pl-rg-socket pl-rg-socket-source',
+                  cx: fromPt.x,
+                  cy: fromPt.y,
+                  r: 3.1,
+                }),
                 animated &&
                   RUN_GRAPH_PARTICLES.map((index) =>
                     h(
                       'circle',
                       {
                         key: index,
-                        className: 'pl-rg-particle',
-                        r: edge.tone === 'flow' ? 3 : 2.2,
+                        className: index === 0 ? 'pl-rg-particle pl-rg-particle-lead' : 'pl-rg-particle',
+                        r: edge.tone === 'flow' ? (index === 0 ? 3.5 : 2.1) : index === 0 ? 2.7 : 1.7,
                       },
                       h('animateMotion', {
-                        dur: edge.tone === 'flow' ? '1.5s' : '3s',
-                        begin: `${-index * (edge.tone === 'flow' ? 0.5 : 1)}s`,
+                        dur: `${duration}s`,
+                        begin: `${(-index * duration / RUN_GRAPH_PARTICLES.length).toFixed(2)}s`,
                         repeatCount: 'indefinite',
                         path: edge.path,
                       }),
@@ -1673,14 +2072,24 @@ function RunGraphView({ run, selectedNodeId, onSelectNode }) {
           ),
           h(
             'div',
-            { className: 'pl-rg-pill', 'data-tone': 'start', style: pillStyle(layout.start) },
-            h(Icon, { name: 'play', size: 12 }),
+            {
+              className: 'pl-rg-pill',
+              'data-tone': 'start',
+              'data-state': layout.start.tone ?? 'idle',
+              style: pillStyle(layout.start),
+            },
+            h(Icon, { name: startIcon, size: 12 }),
             h('span', null, '开始'),
           ),
           h(
             'div',
-            { className: 'pl-rg-pill', 'data-tone': 'end', style: pillStyle(layout.end) },
-            h(Icon, { name: 'circle-check', size: 12 }),
+            {
+              className: 'pl-rg-pill',
+              'data-tone': 'end',
+              'data-state': layout.end.tone ?? 'idle',
+              style: pillStyle(layout.end),
+            },
+            h(Icon, { name: endIcon, size: 12 }),
             h('span', null, '结束'),
           ),
           nodes.map((node) => {
@@ -1691,6 +2100,7 @@ function RunGraphView({ run, selectedNodeId, onSelectNode }) {
               node,
               position,
               selected: node.id === selectedNodeId,
+              nowMs,
               onSelect: onSelectNode,
             })
           }),
@@ -1700,37 +2110,54 @@ function RunGraphView({ run, selectedNodeId, onSelectNode }) {
   )
 }
 
-function RunNodeCard({ node, names, selected }) {
+function RunNodeCard({ node, names, selected, nowMs }) {
   const definition = NODE_DEFINITIONS[node.type]
   const deps = (node.dependsOn ?? []).map((id) => names.get(id) ?? id)
   const outputs = node.outputs ?? {}
+  const duration = runNodeDurationText(node, nowMs)
   const [logOpen, setLogOpen] = useState(Boolean(selected))
   useEffect(() => {
     if (selected) setLogOpen(true)
   }, [selected])
+  const outputTags = [
+    outputs.image && ['镜像', outputs.image],
+    outputs.url && ['地址', outputs.url],
+    outputs.container && ['容器', outputs.container],
+    outputs.status !== undefined && ['状态码', String(outputs.status)],
+  ].filter(Boolean)
   return h(
     'div',
     {
       id: `cicd-run-node-${node.id}`,
       className: 'pl-node-card',
+      'data-state': node.state ?? 'unknown',
       'data-selected': selected ? 'true' : undefined,
     },
     h(
       'div',
       { className: 'pl-node-head' },
-      h(Icon, { name: definition?.icon ?? 'file', size: 15 }),
-      h('strong', null, node.name),
+      h('span', { className: 'pl-node-card-icon' }, h(Icon, { name: definition?.icon ?? 'file', size: 15 })),
+      h('strong', { className: 'pl-node-card-title' }, node.name),
       h(Tag, { tone: 'info' }, definition?.label ?? node.type),
       h(StateTag, { state: node.state }),
-      node.attempts > 1 && h('span', { className: 'pl-muted' }, `尝试 ${node.attempts} 次`),
-      node.durationMs !== undefined && h('span', { className: 'pl-muted' }, formatDuration(node.durationMs)),
+      node.attempts > 1 && h('span', { className: 'pl-node-badge' }, `尝试 ${node.attempts} 次`),
+      duration && h('span', { className: 'pl-node-duration' }, duration),
     ),
-    deps.length > 0 && h('span', { className: 'pl-muted' }, `依赖：${deps.join('、')}`),
+    deps.length > 0 && h('span', { className: 'pl-muted pl-node-deps' }, `上游依赖：${deps.join('、')}`),
     node.error && h(Banner, { tone: 'error' }, node.error),
-    outputs.image && h('span', { className: 'pl-code' }, `镜像：${outputs.image}`),
-    outputs.url && h('span', { className: 'pl-code' }, `地址：${outputs.url}`),
-    outputs.container && h('span', { className: 'pl-code' }, `容器：${outputs.container}`),
-    outputs.status !== undefined && h('span', { className: 'pl-code' }, `状态码：${outputs.status}`),
+    outputTags.length > 0 &&
+      h(
+        'div',
+        { className: 'pl-node-outputs' },
+        outputTags.map(([label, value]) =>
+          h(
+            'span',
+            { key: label, className: 'pl-node-output-chip' },
+            h('span', { className: 'pl-muted' }, `${label} `),
+            h('code', { className: 'pl-code' }, value),
+          ),
+        ),
+      ),
     outputs.body && h('pre', { className: 'pl-log' }, String(outputs.body).slice(-1500)),
     outputs.stdout && h('pre', { className: 'pl-log' }, String(outputs.stdout).slice(-1500)),
     h(
@@ -1740,7 +2167,7 @@ function RunNodeCard({ node, names, selected }) {
         open: logOpen,
         onToggle: (event) => setLogOpen(event.currentTarget.open),
       },
-      h('summary', { style: { cursor: 'pointer', fontSize: 12 } }, '查看节点日志'),
+      h('summary', { className: 'pl-log-summary' }, '查看节点日志'),
       h('pre', { className: 'pl-log' }, node.log || '暂无日志'),
     ),
   )
@@ -1752,6 +2179,9 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [selectedNodeId, setSelectedNodeId] = useState(null)
+  const [zoom, setZoom] = useState(null)
+  const [scaleInfo, setScaleInfo] = useState({ scale: 1, fit: 1 })
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
     if (!runId) return undefined
@@ -1760,6 +2190,7 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
     setRun(null)
     setError('')
     setSelectedNodeId(null)
+    setZoom(null)
     const schedule = (delay) => {
       if (alive) timer = setTimeout(tick, delay)
     }
@@ -1768,6 +2199,7 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
         const out = await queryService(services, 'run.status', { runId })
         if (!alive) return
         setRun(out.run)
+        setNowMs(Date.now())
         setError('')
         // 上一个请求完成后再安排下一次，避免请求慢时叠加排队；运行结束后停止轮询。
         if (isRunActive(out.run?.state)) schedule(1200)
@@ -1784,23 +2216,51 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
     }
   }, [services, runId])
 
+  const active = Boolean(run && ['running', 'waiting_approval'].includes(run.state))
+  useEffect(() => {
+    if (!active) return undefined
+    const interval = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(interval)
+  }, [active])
+
   useEffect(() => {
     if (!selectedNodeId) return
     const element = document.getElementById(`cicd-run-node-${selectedNodeId}`)
     element?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
   }, [selectedNodeId])
 
+  const handleScaleChange = useCallback((scale, fit) => {
+    setScaleInfo((prev) => (prev.scale === scale && prev.fit === fit ? prev : { scale, fit }))
+  }, [])
+
   if (!runId) return h(Empty, { title: '选择一次运行', message: '从左侧选择运行记录查看各节点状态与日志。' })
   if (error && !run) return h(Banner, { tone: 'error' }, error)
   if (!run) return h('p', { className: 'pl-muted', role: 'status' }, '正在读取运行详情…')
 
-  const names = new Map((run.nodes ?? []).map((node) => [node.id, node.name]))
+  const runNodes = run.nodes ?? []
+  const names = new Map(runNodes.map((node) => [node.id, node.name]))
   const pending = (run.approvals ?? []).filter((item) => item.status === 'pending')
-  const active = ['running', 'waiting_approval'].includes(run.state)
   const stateCounts = new Map()
-  for (const node of run.nodes ?? []) {
+  let completedCount = 0
+  let activeCount = 0
+  for (const node of runNodes) {
     stateCounts.set(node.state, (stateCounts.get(node.state) ?? 0) + 1)
+    if (node.state === 'succeeded' || node.state === 'skipped') completedCount += 1
+    else if (node.state === 'running' || node.state === 'waiting_approval') activeCount += 1
   }
+  const totalCount = runNodes.length
+  const rawProgress = totalCount > 0 ? ((completedCount + activeCount * 0.45) / totalCount) * 100 : 0
+  const progressPercent =
+    run.state === 'succeeded' ? 100 : Math.min(100, Math.max(active && totalCount > 0 ? 6 : 0, Math.round(rawProgress)))
+  const elapsedText =
+    run.durationMs !== undefined && run.durationMs !== null
+      ? formatDuration(run.durationMs)
+      : (() => {
+          const started = Date.parse(run.startedAt)
+          if (!Number.isFinite(started)) return '-'
+          const end = run.finishedAt ? Date.parse(run.finishedAt) : nowMs
+          return Number.isFinite(end) ? formatDuration(Math.max(0, end - started)) : '-'
+        })()
 
   async function approve(approval, decision) {
     if (busy) return
@@ -1837,7 +2297,7 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
   }
 
   const stages = []
-  for (const node of run.nodes ?? []) {
+  for (const node of runNodes) {
     let group = stages.find((item) => item.name === node.stageName)
     if (!group) {
       group = { name: node.stageName, nodes: [] }
@@ -1846,28 +2306,70 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
     group.nodes.push(node)
   }
 
+  const stepZoom = (delta) => {
+    const base = zoom ?? scaleInfo.scale
+    const next = Math.round(Math.min(1.5, Math.max(0.5, base + delta)) * 20) / 20
+    setZoom(next)
+  }
+
   return h(
     'div',
-    { className: 'pl-panel' },
+    { className: 'pl-panel pl-run-detail', 'data-run-state': run.state ?? 'unknown' },
     h(
       'div',
-      { className: 'pl-row pl-row-between' },
+      { className: 'pl-run-summary' },
       h(
         'div',
-        null,
-        h('h2', { style: { fontSize: 16, fontWeight: 500 } }, `运行详情 · ${run.pipelineName}`),
+        { className: 'pl-row pl-row-between pl-run-summary-top' },
         h(
-          'p',
-          { className: 'pl-muted' },
-          `ID ${run.id} · 开始 ${formatTime(run.startedAt)}${run.finishedAt ? ` · 结束 ${formatTime(run.finishedAt)}` : ''}${run.durationMs ? ` · 耗时 ${formatDuration(run.durationMs)}` : ''}`,
+          'div',
+          { className: 'pl-run-summary-title' },
+          h('h2', null, `运行详情 · ${run.pipelineName}`),
+          h(
+            'div',
+            { className: 'pl-run-meta-strip' },
+            h('span', { className: 'pl-run-meta-chip pl-code', title: `运行 ID：${run.id}` }, `ID ${run.id}`),
+            h('span', { className: 'pl-run-meta-item' }, `开始 ${formatTime(run.startedAt)}`),
+            run.finishedAt && h('span', { className: 'pl-run-meta-item' }, `结束 ${formatTime(run.finishedAt)}`),
+            elapsedText !== '-' && h('span', { className: 'pl-run-meta-item pl-run-meta-elapsed' }, `耗时 ${elapsedText}`),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'pl-row' },
+          h(StateTag, { state: run.state }),
+          active && h(Btn, { appearance: 'secondary-outline', icon: 'square', onClick: cancel, disabled: busy }, '停止运行'),
         ),
       ),
-      h(
-        'div',
-        { className: 'pl-row' },
-        h(StateTag, { state: run.state }),
-        active && h(Btn, { appearance: 'ghost', onClick: cancel, disabled: busy }, '停止运行'),
-      ),
+      totalCount > 0 &&
+        h(
+          'div',
+          { className: 'pl-rg-progress-bar', 'data-state': run.state ?? 'pending' },
+          h(
+            'div',
+            {
+              className: 'pl-rg-progress-track',
+              role: 'progressbar',
+              'aria-label': '流水线节点执行进度',
+              'aria-valuemin': 0,
+              'aria-valuemax': totalCount,
+              'aria-valuenow': completedCount,
+            },
+            h(
+              'span',
+              {
+                className: 'pl-rg-progress-fill',
+                style: { width: `${progressPercent}%` },
+              },
+              active && h('span', { className: 'pl-rg-progress-ribbon', 'aria-hidden': 'true' }),
+            ),
+          ),
+          h(
+            'span',
+            { className: 'pl-rg-progress-stat' },
+            `已完成 ${completedCount} / ${totalCount} 节点`,
+          ),
+        ),
     ),
     error && h(Banner, { tone: 'error' }, error),
     run.error && h(Banner, { tone: 'error' }, run.error),
@@ -1876,41 +2378,105 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
       { className: 'pl-panel pl-rg-panel', 'aria-label': '节点运行状态图' },
       h(
         'div',
-        { className: 'pl-row pl-row-between' },
+        { className: 'pl-rg-header' },
         h(
           'div',
-          null,
+          { className: 'pl-rg-header-copy' },
           h('h3', { className: 'pl-section-title' }, '节点运行状态图'),
           h(
             'p',
             { className: 'pl-muted' },
-            '按依赖关系从左到右排列全部节点；连线上的动态粒子表示数据沿上游到下游流动，点击节点可定位并展开其日志。',
+            '按阶段从左到右分列展示直接依赖与实时数据流向；点击任意节点可定位并展开下方日志。',
           ),
         ),
         h(
           'div',
-          { className: 'pl-rg-legend', 'aria-label': '节点状态统计' },
-          RUN_GRAPH_LEGEND.filter((state) => stateCounts.get(state)).map((state) =>
-            h(
-              'span',
-              { key: state, className: 'pl-rg-legend-item', 'data-state': state },
-              h('span', { className: 'pl-rg-dot' }),
-              `${STATE_LABEL[state] ?? state} ${stateCounts.get(state)}`,
+          { className: 'pl-rg-header-controls' },
+          h(
+            'div',
+            { className: 'pl-rg-legend', 'aria-label': '节点状态统计' },
+            RUN_GRAPH_LEGEND.filter((state) => stateCounts.get(state)).map((state) =>
+              h(
+                'span',
+                { key: state, className: 'pl-rg-legend-item', 'data-state': state },
+                h('span', { className: 'pl-rg-dot' }),
+                `${STATE_LABEL[state] ?? state} ${stateCounts.get(state)}`,
+              ),
             ),
           ),
+          totalCount > 0 &&
+            h(
+              'div',
+              { className: 'pl-rg-toolbar', role: 'toolbar', 'aria-label': '状态图视图缩放' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pl-rg-tool-btn',
+                  title: '缩小状态图',
+                  'aria-label': '缩小状态图',
+                  disabled: scaleInfo.scale <= 0.51,
+                  onClick: () => stepZoom(-0.15),
+                },
+                h(Icon, { name: 'minus', size: 13 }),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pl-rg-tool-zoom',
+                  title: zoom === null ? '当前为自适应宽度，点击固定 100%' : '点击恢复自适应宽度',
+                  'aria-label': '切换缩放比例',
+                  onClick: () => setZoom((current) => (current === null ? 1 : null)),
+                },
+                `${Math.round(scaleInfo.scale * 100)}%`,
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pl-rg-tool-btn',
+                  title: '放大状态图',
+                  'aria-label': '放大状态图',
+                  disabled: scaleInfo.scale >= 1.49,
+                  onClick: () => stepZoom(0.15),
+                },
+                h(Icon, { name: 'plus', size: 13 }),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pl-rg-tool-btn',
+                  'data-active': zoom === null ? 'true' : undefined,
+                  title: '适应容器宽度',
+                  'aria-label': '适应容器宽度',
+                  onClick: () => setZoom(null),
+                },
+                h(Icon, { name: 'maximize-2', size: 12 }),
+              ),
+            ),
         ),
       ),
       h(RunGraphView, {
         run,
         selectedNodeId,
+        zoom,
+        nowMs,
+        onScaleChange: handleScaleChange,
         onSelectNode: (nodeId) => setSelectedNodeId((current) => (current === nodeId ? null : nodeId)),
       }),
     ),
     pending.length > 0 &&
       h(
         'div',
-        { className: 'pl-card', style: { borderColor: 'var(--status-warning, #e0a800)' } },
-        h('strong', null, `等待人工审批（${pending.length}）`),
+        { className: 'pl-card pl-approval-gate' },
+        h(
+          'div',
+          { className: 'pl-approval-gate-head' },
+          h('span', { className: 'pl-approval-gate-icon' }, h(Icon, { name: 'shield-alert', size: 16 })),
+          h('strong', null, `等待人工审批（${pending.length}）`),
+        ),
         pending.map((approval) =>
           h(
             'div',
@@ -1925,8 +2491,8 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
             h(
               'div',
               { className: 'pl-row' },
-              h(Btn, { appearance: 'primary', onClick: () => approve(approval, 'approve'), disabled: busy }, '批准继续'),
-              h(Btn, { appearance: 'ghost', onClick: () => approve(approval, 'reject'), disabled: busy }, '拒绝'),
+              h(Btn, { appearance: 'primary', icon: 'check', onClick: () => approve(approval, 'approve'), disabled: busy }, '批准继续'),
+              h(Btn, { appearance: 'ghost', icon: 'x', onClick: () => approve(approval, 'reject'), disabled: busy }, '拒绝'),
             ),
           ),
         ),
@@ -1949,20 +2515,25 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
       ),
     h(
       'div',
-      { className: 'pl-row pl-row-between' },
+      { className: 'pl-row pl-row-between pl-nodes-section-head' },
       h('h3', { className: 'pl-section-title' }, '节点详情'),
       h('span', { className: 'pl-muted' }, '点击状态图中的节点可定位并展开对应日志'),
     ),
     h(
       'div',
       { className: 'pl-list' },
-      stages.map((stage) =>
+      stages.map((stage, stageIdx) =>
         h(
           'div',
-          { key: stage.name, className: 'pl-stage' },
-          h('h3', { className: 'pl-muted', style: { fontSize: 13, fontWeight: 500 } }, stage.name),
+          { key: `${stage.name}-${stageIdx}`, className: 'pl-stage' },
+          h(
+            'h3',
+            { className: 'pl-stage-detail-heading' },
+            h('span', { className: 'pl-stage-detail-index' }, String(stageIdx + 1).padStart(2, '0')),
+            stage.name,
+          ),
           stage.nodes.map((node) =>
-            h(RunNodeCard, { key: node.id, node, names, selected: node.id === selectedNodeId }),
+            h(RunNodeCard, { key: node.id, node, names, selected: node.id === selectedNodeId, nowMs }),
           ),
         ),
       ),
@@ -1971,6 +2542,22 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
 }
 
 const RUN_STATE_FILTERS = ['running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'unknown']
+const RUN_QUICK_PILLS = [
+  { key: 'all', label: '全部' },
+  { key: 'running', label: '运行中' },
+  { key: 'waiting_approval', label: '等待审批' },
+  { key: 'succeeded', label: '成功' },
+  { key: 'failed', label: '失败' },
+  { key: 'cancelled', label: '已取消' },
+]
+
+function runRowIconName(state) {
+  if (state === 'running') return 'activity'
+  if (state === 'waiting_approval') return 'shield-alert'
+  if (state === 'succeeded') return 'circle-check'
+  if (state === 'failed') return 'circle-alert'
+  return 'history'
+}
 
 function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshState }) {
   const [notice, setNotice] = useState('')
@@ -2002,37 +2589,47 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
   if (selectedRunId) {
     return h(
       'div',
-      { className: 'pl-list-page' },
+      { className: 'pl-list-page pl-studio-section' },
       error && h(Banner, { tone: 'error' }, error),
       notice && h(Banner, { tone: 'success' }, notice),
       h(
         'div',
-        { className: 'pl-detail-head' },
-        h(
-          Btn,
-          {
-            appearance: 'ghost',
-            icon: 'arrow-left',
-            onClick: () => {
-              setNotice('')
-              setError('')
-              setSelectedRunId(null)
-              void refreshState()
-            },
-          },
-          '返回列表',
-        ),
+        { className: 'pl-editor-bar pl-run-detail-bar' },
         h(
           'div',
-          { className: 'pl-detail-title' },
-          h('h2', null, '运行状态图'),
-          h('span', { className: 'pl-muted' }, '以节点图展示全部节点的运行状态、数据流向与日志'),
+          { className: 'pl-editor-bar-left' },
+          h(
+            Btn,
+            {
+              appearance: 'ghost',
+              icon: 'arrow-left',
+              onClick: () => {
+                setNotice('')
+                setError('')
+                setSelectedRunId(null)
+                void refreshState()
+              },
+            },
+            '返回列表',
+          ),
+          h(
+            'div',
+            { className: 'pl-detail-title' },
+            h('h2', null, '运行状态图'),
+            h('span', { className: 'pl-studio-badge is-cyan' }, '实时拓扑追踪'),
+          ),
         ),
+        h('span', { className: 'pl-muted' }, '以节点图展示全部节点的运行状态、数据流向与日志'),
       ),
       h(RunDetail, { services, runId: selectedRunId, onCancel: cancelRun, showNotice: setNotice }),
     )
   }
 
+  const stateTotals = new Map()
+  for (const run of runs) {
+    const key = run.state ?? 'unknown'
+    stateTotals.set(key, (stateTotals.get(key) ?? 0) + 1)
+  }
   const pipelineNames = [...new Set(runs.map((run) => run.pipelineName).filter(Boolean))]
   const keyword = query.trim().toLowerCase()
   const rangeMs = { '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 }[rangeFilter]
@@ -2050,7 +2647,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
 
   return h(
     'div',
-    { className: 'pl-list-page' },
+    { className: 'pl-list-page pl-studio-section' },
     error && h(Banner, { tone: 'error' }, error),
     notice && h(Banner, { tone: 'success' }, notice),
     h(
@@ -2058,10 +2655,33 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
       { className: 'pl-row pl-row-between pl-list-head' },
       h(
         'div',
-        null,
+        { className: 'pl-list-head-copy' },
         h('h2', { className: 'pl-section-title' }, `运行记录（${filtered.length}/${runs.length}）`),
-        h('p', { className: 'pl-muted' }, '按流水线、状态或时间筛选，点击一条记录进入运行状态图。'),
+        h('p', { className: 'pl-muted' }, '按流水线、状态或时间筛选，点击任意记录进入节点运行状态图。'),
       ),
+      runs.length > 0 &&
+        h(
+          'div',
+          { className: 'pl-quick-pills', role: 'group', 'aria-label': '快速状态筛选' },
+          RUN_QUICK_PILLS.map((pill) => {
+            const count = pill.key === 'all' ? runs.length : stateTotals.get(pill.key) ?? 0
+            if (pill.key !== 'all' && count === 0 && stateFilter !== pill.key) return null
+            return h(
+              'button',
+              {
+                key: pill.key,
+                type: 'button',
+                className: 'pl-quick-pill',
+                'data-state': pill.key,
+                'data-active': stateFilter === pill.key ? 'true' : undefined,
+                onClick: () => setStateFilter(pill.key),
+              },
+              pill.key !== 'all' && h('span', { className: 'pl-quick-pill-dot', 'aria-hidden': 'true' }),
+              h('span', null, pill.label),
+              h('b', null, String(count)),
+            )
+          }),
+        ),
     ),
     h(
       'div',
@@ -2115,7 +2735,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
     !runs.length
       ? h(
           'div',
-          { className: 'pl-card' },
+          { className: 'pl-card pl-empty-card' },
           h(Empty, {
             title: '暂无运行记录',
             message: '从流水线列表点击「立即运行」后，这里会出现运行记录与日志。',
@@ -2124,7 +2744,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
       : !filtered.length
         ? h(
             'div',
-            { className: 'pl-card' },
+            { className: 'pl-card pl-empty-card' },
             h(Empty, {
               title: '没有符合条件的运行记录',
               message: '调整筛选条件或重置后重试。',
@@ -2137,7 +2757,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
             h(
               'div',
               { className: 'pl-run-table-head', role: 'row' },
-              h('span', { role: 'columnheader' }, '流水线'),
+              h('span', { role: 'columnheader' }, '流水线与运行 ID'),
               h('span', { role: 'columnheader' }, '状态'),
               h('span', { role: 'columnheader' }, '开始时间'),
               h('span', { role: 'columnheader' }, '耗时'),
@@ -2155,6 +2775,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
                   type: 'button',
                   className: 'pl-run-row',
                   role: 'row',
+                  'data-state': run.state ?? 'unknown',
                   'data-testid': `cicd-run-row-${run.id}`,
                   onClick: () => {
                     setNotice('')
@@ -2163,9 +2784,18 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
                 },
                 h(
                   'span',
-                  { className: 'pl-run-main', role: 'cell' },
-                  h('strong', { className: 'pl-run-pipeline' }, run.pipelineName),
-                  h('small', { className: 'pl-muted' }, `ID ${run.id}`),
+                  { className: 'pl-run-cell-lead', role: 'cell' },
+                  h(
+                    'span',
+                    { className: 'pl-row-mark', 'data-state': run.state ?? 'unknown', 'aria-hidden': 'true' },
+                    h(Icon, { name: runRowIconName(run.state), size: 16 }),
+                  ),
+                  h(
+                    'span',
+                    { className: 'pl-run-main' },
+                    h('strong', { className: 'pl-run-pipeline' }, run.pipelineName),
+                    h('small', { className: 'pl-muted pl-code' }, `ID ${run.id}`),
+                  ),
                 ),
                 h(
                   'span',
@@ -2174,7 +2804,7 @@ function RunsTab({ services, snapshot, selectedRunId, setSelectedRunId, refreshS
                   run.pendingApprovals > 0 && h(Tag, { tone: 'warn' }, `待审批 ${run.pendingApprovals}`),
                 ),
                 h('span', { className: 'pl-muted pl-run-time', role: 'cell' }, formatTime(run.startedAt)),
-                h('span', { className: 'pl-muted', role: 'cell' }, runDurationText(run)),
+                h('span', { className: 'pl-muted pl-code', role: 'cell' }, runDurationText(run)),
                 h(
                   'span',
                   { className: 'pl-muted pl-run-counts', role: 'cell' },
@@ -2376,25 +3006,29 @@ function RunnerForm({ services, runner, onClose, onSaved, askConfirm }) {
       ),
     h(
       'div',
-      { className: 'pl-row' },
-      h(Btn, { onClick: testConnection, disabled: busy }, '测试连接'),
-      h(Btn, { appearance: 'primary', onClick: save, disabled: busy }, '保存'),
-      editing &&
-        h(Btn, {
-          appearance: 'ghost',
-          icon: 'trash-2',
-          disabled: busy,
-          onClick: () =>
-            askConfirm({
-              title: '删除机器',
-              destructive: true,
-              confirmLabel: '删除',
-              message: `确定删除 Runner「${runner.name}」吗？如果被流水线引用会被阻止。`,
-              action: () => mutateService(services, 'runner.delete', { id: runner.id }),
-              after: onClose,
-            }),
-        }, '删除'),
-      h(Btn, { appearance: 'ghost', onClick: onClose, disabled: busy }, '关闭'),
+      { className: 'pl-row pl-modal-actions pl-modal-actions-split' },
+      h(Btn, { icon: 'plug', onClick: testConnection, disabled: busy }, '测试连接'),
+      h(
+        'div',
+        { className: 'pl-row' },
+        editing &&
+          h(Btn, {
+            appearance: 'ghost',
+            icon: 'trash-2',
+            disabled: busy,
+            onClick: () =>
+              askConfirm({
+                title: '删除机器',
+                destructive: true,
+                confirmLabel: '删除',
+                message: `确定删除 Runner「${runner.name}」吗？如果被流水线引用会被阻止。`,
+                action: () => mutateService(services, 'runner.delete', { id: runner.id }),
+                after: onClose,
+              }),
+          }, '删除'),
+        h(Btn, { appearance: 'ghost', onClick: onClose, disabled: busy }, '关闭'),
+        h(Btn, { appearance: 'primary', icon: 'check', onClick: save, disabled: busy }, '保存'),
+      ),
     ),
   )
 }
@@ -2425,66 +3059,105 @@ function ConfigTab({ services, snapshot, refreshState }) {
 
   return h(
     'div',
-    { className: 'pl-list' },
+    { className: 'pl-list-page pl-studio-section' },
     error && h(Banner, { tone: 'error' }, error),
     notice && h(Banner, { tone: 'success' }, notice),
     h(
-      Panel,
-      {
-        title: 'Runner 机器',
-        actions: h(Btn, { appearance: 'primary', icon: 'plus', onClick: () => setDialog({ kind: 'runner', runner: null }) }, '添加机器'),
-      },
-      !runners.length
-        ? h('p', { className: 'pl-muted' }, '还没有配置 Runner 机器。添加后可在流水线中通过「Runner 命令」节点使用。')
-        : h(
-            'div',
-            { className: 'pl-list' },
-            runners.map((runner) =>
+      'div',
+      { className: 'pl-row pl-row-between pl-list-head' },
+      h(
+        'div',
+        { className: 'pl-list-head-copy' },
+        h('h2', { className: 'pl-section-title' }, `Runner 机器（${runners.length}）`),
+        h('p', { className: 'pl-muted' }, '管理 SSH 远程执行主机与跳板机凭据，供流水线「Runner 命令」与容器部署节点调用。'),
+      ),
+      h(Btn, { appearance: 'primary', icon: 'plus', onClick: () => setDialog({ kind: 'runner', runner: null }) }, '添加机器'),
+    ),
+    !runners.length
+      ? h(
+          'div',
+          { className: 'pl-card pl-empty-card' },
+          h(Empty, {
+            title: '还没有配置 Runner 机器',
+            message: '添加后可在流水线中通过「Runner 命令」节点远程执行构建与部署指令。',
+            action: h(
+              Btn,
+              { appearance: 'primary', icon: 'plus', onClick: () => setDialog({ kind: 'runner', runner: null }) },
+              '添加机器',
+            ),
+          }),
+        )
+      : h(
+          'div',
+          { className: 'pl-runner-grid', 'aria-label': 'Runner 机器' },
+          runners.map((runner) =>
+            h(
+              'article',
+              {
+                key: runner.id,
+                className: 'pl-runner-card',
+                style: { '--sheet-accent': runner.verified ? '#58e3c3' : '#ffc65b' },
+              },
               h(
                 'div',
-                { key: runner.id, className: 'pl-card' },
+                { className: 'pl-runner-card-head' },
+                h('span', { className: 'pl-sheet-mark' }, h(Icon, { name: 'monitor', size: 18 })),
                 h(
                   'div',
-                  { className: 'pl-row pl-row-between' },
+                  { className: 'pl-runner-card-title' },
                   h('strong', null, runner.name),
-                  h(
-                    'div',
-                    { className: 'pl-row' },
-                    h(Tag, { tone: runner.verified ? 'info' : 'warn' }, runner.verified ? '指纹已验证' : '待验证'),
-                    runner.jump && h(Tag, { tone: 'info' }, `跳板机 ${runner.jump.host}`),
-                  ),
-                ),
-                h(
-                  'span',
-                  { className: 'pl-muted' },
-                  `${runner.username}@${runner.host}:${runner.port} · ${runner.authType === 'key' ? '私钥' : '密码'}认证 · 工作目录 ${runner.workdir}`,
+                  h('small', { className: 'pl-muted pl-code' }, `${runner.username}@${runner.host}:${runner.port}`),
                 ),
                 h(
                   'div',
                   { className: 'pl-row' },
-                  h(Btn, { onClick: () => setDialog({ kind: 'runner', runner }) }, '编辑 / 测试'),
-                  h(Btn, {
-                    appearance: 'ghost',
-                    icon: 'trash-2',
-                    onClick: () =>
-                      askConfirm({
-                        title: '删除机器',
-                        destructive: true,
-                        confirmLabel: '删除',
-                        message: `确定删除 Runner「${runner.name}」吗？`,
-                        action: () => mutateService(services, 'runner.delete', { id: runner.id }),
-                      }),
-                  }, '删除'),
+                  h(Tag, { tone: runner.verified ? 'info' : 'warn' }, runner.verified ? '指纹已验证' : '待验证'),
+                  runner.jump && h(Tag, { tone: 'info' }, `跳板机 ${runner.jump.host}`),
                 ),
+              ),
+              h(
+                'div',
+                { className: 'pl-runner-specs' },
+                h(
+                  'div',
+                  { className: 'pl-runner-spec' },
+                  h('span', null, '认证方式'),
+                  h('b', null, `${runner.authType === 'key' ? '私钥' : '密码'}认证`),
+                ),
+                h(
+                  'div',
+                  { className: 'pl-runner-spec' },
+                  h('span', null, '工作目录'),
+                  h('b', { className: 'pl-code' }, runner.workdir || '/tmp/agh-runner'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'pl-row pl-runner-actions' },
+                h(Btn, { icon: 'sliders-horizontal', onClick: () => setDialog({ kind: 'runner', runner }) }, '编辑 / 测试'),
+                h(Btn, {
+                  appearance: 'ghost',
+                  icon: 'trash-2',
+                  onClick: () =>
+                    askConfirm({
+                      title: '删除机器',
+                      destructive: true,
+                      confirmLabel: '删除',
+                      message: `确定删除 Runner「${runner.name}」吗？`,
+                      action: () => mutateService(services, 'runner.delete', { id: runner.id }),
+                    }),
+                }, '删除'),
               ),
             ),
           ),
-    ),
+        ),
     dialog?.kind === 'runner' &&
       h(
         Dialog,
         {
           open: true,
+          className: 'pl-studio-modal',
+          rootClassName: 'pl-studio-modal-root',
           title: dialog.runner ? `编辑机器 · ${dialog.runner.name}` : '添加 Runner 机器',
           width: 700,
           size: 'lg',
@@ -2524,6 +3197,12 @@ function ConfigTab({ services, snapshot, refreshState }) {
 }
 
 // ---- 页面入口 ----------------------------------------------------------------
+
+const STUDIO_NAV_ITEMS = [
+  { key: 'pipelines', label: '流水线', navIcon: 'git-branch' },
+  { key: 'runs', label: '运行记录', navIcon: 'activity' },
+  { key: 'config', label: '配置', navIcon: 'monitor' },
+]
 
 function PipelineStudio({ services, binding }) {
   const [tab, setTab] = useState('pipelines')
@@ -2578,79 +3257,92 @@ function PipelineStudio({ services, binding }) {
     setTab('pipelines')
   }, [binding])
 
+  const switchStudioTab = (key) => {
+    setTab(key)
+    if (key !== 'runs') setSelectedRunId(null)
+    if (key !== 'runs' || !selectedRunId) void refreshState()
+  }
+
   const active = tab
   return h(
     'main',
     { className: 'cicd-workflow' },
     h(
-      'div',
-      { className: 'pl-page-heading' },
-      h(Icon, { name: 'git-branch', size: 20 }),
+      'header',
+      { className: 'pl-studio-header' },
       h(
         'div',
-        null,
-        h(
-          'div',
-          { className: 'pl-heading-title' },
-          h('h1', null, 'CI/CD 流水线'),
-          snapshot?.version && h('span', { className: 'pl-version', title: '插件版本' }, `v${snapshot.version}`),
+        { className: 'pl-studio-brand' },
+        h(StudioBrandMark, null),
+        h('b', null, 'AGH'),
+        h('h1', { className: 'pl-studio-brand-title' }, 'CI/CD 流水线'),
+      ),
+      h(
+        'nav',
+        { className: 'pl-studio-nav', role: 'tablist', 'aria-label': 'CI/CD 工作台导航' },
+        STUDIO_NAV_ITEMS.map((item) =>
+          h(
+            'button',
+            {
+              key: item.key,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': active === item.key ? 'true' : 'false',
+              className: 'pl-studio-tab',
+              'data-active': active === item.key ? 'true' : undefined,
+              disabled: !snapshot,
+              onClick: () => switchStudioTab(item.key),
+            },
+            h(Icon, { name: item.navIcon, size: 15 }),
+            h('span', null, item.label),
+          ),
         ),
-        h('p', { className: 'pl-muted' }, '在页面可视化编排流水线：自由组合阶段与节点，配置变量与运行参数，随时校验、保存并运行；触发运行后进入节点运行状态图，实时查看全部节点的执行状态、连线数据流向与日志。'),
+      ),
+      h(
+        'div',
+        { className: 'pl-studio-meta' },
+        snapshot &&
+          h(
+            'span',
+            { className: 'pl-studio-badge', 'data-live': hasActiveRun ? 'true' : undefined },
+            hasActiveRun ? '流水线运行中' : '工作台就绪',
+          ),
+        snapshot?.version && h('span', { className: 'pl-version', title: '插件版本' }, `v${snapshot.version}`),
       ),
     ),
-    loadError && h(Banner, { tone: 'error' }, loadError),
-    !snapshot && !loadError && h('p', { className: 'pl-muted', role: 'status' }, '正在加载 CI/CD 数据…'),
-    snapshot &&
-      h(Tabs, {
-        className: 'pl-tabs',
-        layout: 'separated',
-        activeKey: tab,
-        onChange: (key) => {
-          setTab(key)
-          if (key !== 'runs') setSelectedRunId(null)
-          if (key !== 'runs' || !selectedRunId) void refreshState()
-        },
-        items: [
-          {
-            key: 'pipelines',
-            label: '流水线',
-            destroyOnHidden: true,
-            children:
-              active === 'pipelines'
-                ? h(PipelinesTab, {
-                    services,
-                    snapshot,
-                    refreshState,
-                    onOpenRun: (runId) => {
-                      setSelectedRunId(runId)
-                      setTab('runs')
-                    },
-                  })
-                : null,
-          },
-          {
-            key: 'runs',
-            label: '运行记录',
-            destroyOnHidden: true,
-            children:
-              active === 'runs'
-                ? h(RunsTab, {
-                    services,
-                    snapshot,
-                    selectedRunId,
-                    setSelectedRunId,
-                    refreshState,
-                  })
-                : null,
-          },
-          {
-            key: 'config',
-            label: '配置',
-            destroyOnHidden: true,
-            children: active === 'config' ? h(ConfigTab, { services, snapshot, refreshState }) : null,
-          },
-        ],
-      }),
+    h(
+      'div',
+      { className: 'pl-studio-body' },
+      loadError && h('div', { className: 'pl-studio-section' }, h(Banner, { tone: 'error' }, loadError)),
+      !snapshot &&
+        !loadError &&
+        h(
+          'div',
+          { className: 'pl-loading-state', role: 'status' },
+          h('span', { className: 'pl-loading-dot', 'aria-hidden': 'true' }),
+          '正在加载 CI/CD 数据…',
+        ),
+      snapshot &&
+        (active === 'pipelines'
+          ? h(PipelinesTab, {
+              services,
+              snapshot,
+              refreshState,
+              onOpenRun: (runId) => {
+                setSelectedRunId(runId)
+                setTab('runs')
+              },
+            })
+          : active === 'runs'
+            ? h(RunsTab, {
+                services,
+                snapshot,
+                selectedRunId,
+                setSelectedRunId,
+                refreshState,
+              })
+            : h(ConfigTab, { services, snapshot, refreshState })),
+    ),
   )
 }
 
