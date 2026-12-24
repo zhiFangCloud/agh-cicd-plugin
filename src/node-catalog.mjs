@@ -1,0 +1,287 @@
+// 节点类型目录（纯数据，前后端共用；不要在此文件引入 Node 模块，客户端会直接导入）。
+export const DEFAULT_APPROVAL_TIMEOUT_SECONDS = 1800
+
+export const NODE_DEFINITIONS = {
+  script: {
+    label: '服务内命令',
+    icon: 'terminal',
+    description: '在 AGH 服务所在机器上直接执行脚本或命令。',
+    defaults: { shell: 'auto', script: 'npm run build', cwd: '.' },
+    fields: [
+      {
+        key: 'shell',
+        label: 'Shell',
+        type: 'select',
+        options: [
+          { value: 'auto', label: '自动（Windows 默认 CMD）' },
+          { value: 'powershell', label: 'PowerShell' },
+          { value: 'cmd', label: 'CMD' },
+          { value: 'bash', label: 'Bash' },
+        ],
+      },
+      { key: 'script', label: '脚本 / 命令', type: 'textarea', required: true, placeholder: 'npm run build' },
+      {
+        key: 'cwd',
+        label: '工作目录（可选）',
+        type: 'text',
+        placeholder: '.',
+        hint: '相对路径基于运行工作区；也可以填写绝对路径，默认 . 表示本次运行工作区',
+      },
+    ],
+  },
+  docker: {
+    label: '本机 Docker',
+    icon: 'plug',
+    description: '连接 AGH 所在机器的 Docker Desktop 执行构建、打包、推送等命令。',
+    defaults: {
+      mode: 'commands',
+      projectDir: '.',
+      commands: 'docker build -t app:latest .\ndocker tag app:latest registry.example.com/app:latest',
+      context: '.',
+      dockerfile: 'Dockerfile',
+      imageName: 'app',
+      tag: 'latest',
+      sourceImage: '',
+      targetImage: 'ghcr.io/org/app:latest',
+    },
+    fields: [
+      {
+        key: 'mode',
+        label: '执行方式',
+        type: 'select',
+        options: [
+          { value: 'commands', label: '自定义 Docker 命令' },
+          { value: 'build', label: '构建镜像（快捷）' },
+          { value: 'push', label: '打标并推送镜像（快捷）' },
+        ],
+      },
+      {
+        key: 'projectDir',
+        label: '项目目录',
+        type: 'text',
+        required: true,
+        placeholder: '.',
+        hint: '本机 Docker 命令与构建上下文都以该目录为工作目录；支持绝对路径，默认 . 表示运行工作区',
+      },
+      {
+        key: 'commands',
+        label: 'Docker 命令脚本',
+        type: 'textarea',
+        required: true,
+        placeholder: 'docker build -t app:latest .\ndocker tag app:latest registry.example.com/app:latest',
+        showWhen: { mode: 'commands' },
+        hint: '在项目目录内执行，可直接使用 docker 命令；支持 ${{ vars.变量 }} 与 ${{ needs.节点.outputs.image }}',
+      },
+      { key: 'context', label: '构建上下文（相对项目目录）', type: 'text', placeholder: '.', showWhen: { mode: 'build' } },
+      { key: 'dockerfile', label: 'Dockerfile 路径（相对项目目录）', type: 'text', placeholder: 'Dockerfile', showWhen: { mode: 'build' } },
+      {
+        key: 'imageName',
+        label: '镜像名称',
+        type: 'text',
+        placeholder: 'app',
+        showWhen: { mode: 'build' },
+        hint: '可包含仓库前缀，例如 localhost:5000/app',
+      },
+      { key: 'tag', label: '镜像标签', type: 'text', placeholder: 'latest', showWhen: { mode: 'build' } },
+      {
+        key: 'sourceImage',
+        label: '源镜像（可选）',
+        type: 'text',
+        showWhen: { mode: 'push' },
+        hint: '留空使用上游节点输出的镜像；可引用 ${{ needs.构建.outputs.image }}',
+      },
+      {
+        key: 'targetImage',
+        label: '目标镜像地址',
+        type: 'text',
+        required: true,
+        placeholder: 'ghcr.io/org/app:latest',
+        showWhen: { mode: 'push' },
+      },
+    ],
+  },
+  runner: {
+    label: 'Runner 命令',
+    icon: 'monitor',
+    description: '通过 SSH 连接 Runner 主机直接执行命令，不上传本地工作区。',
+    defaults: { runnerId: '', script: 'uname -a\nls -la', workdir: '' },
+    fields: [
+      { key: 'runnerId', label: 'Runner 机器', type: 'runner', required: true },
+      { key: 'script', label: 'Shell 脚本', type: 'textarea', required: true, placeholder: 'uname -a\nls -la' },
+      {
+        key: 'workdir',
+        label: '工作目录（可选）',
+        type: 'text',
+        hint: '相对于 Runner 配置的工作目录，或填写 Linux 绝对路径；留空使用 Runner 配置的工作目录',
+      },
+    ],
+  },
+  deploy: {
+    label: '部署容器',
+    icon: 'upload',
+    description: '直接在本节点配置目标机器与端口，把镜像部署为服务容器并做健康检查。',
+    defaults: {
+      host: 'local',
+      name: 'web-app',
+      bind: '127.0.0.1',
+      port: 18080,
+      containerPort: 8080,
+      url: 'http://example.com',
+      healthPath: '/health',
+      image: '',
+    },
+    fields: [
+      { key: 'host', label: '部署目标机器', type: 'host', required: true },
+      { key: 'name', label: '服务名称（可选）', type: 'text', placeholder: 'web-app' },
+      {
+        key: 'image',
+        label: '部署镜像（可选）',
+        type: 'text',
+        hint: '留空使用上游构建/推送节点输出的镜像；可引用 ${{ needs.构建.outputs.image }}',
+      },
+      {
+        key: 'bind',
+        label: '绑定地址',
+        type: 'select',
+        options: [
+          { value: '127.0.0.1', label: '127.0.0.1（仅本机访问）' },
+          { value: '0.0.0.0', label: '0.0.0.0（对外暴露）' },
+        ],
+      },
+      { key: 'port', label: '对外端口', type: 'number', required: true },
+      { key: 'containerPort', label: '容器端口', type: 'number', required: true },
+      { key: 'url', label: '访问地址（可选）', type: 'text', placeholder: 'http://example.com' },
+      { key: 'healthPath', label: '健康检查路径（可选）', type: 'text', placeholder: '/health', hint: '留空表示不执行健康检查' },
+    ],
+  },
+  http: {
+    label: '发起 HTTP 请求',
+    icon: 'globe',
+    description: '向指定地址发送 HTTP 请求，地址、请求头和请求体均支持变量与上游节点输出。',
+    defaults: {
+      method: 'GET',
+      url: 'https://api.example.com/hooks/deploy',
+      headers: 'Content-Type: application/json',
+      body: '{"env":"${{ vars.env }}"}',
+    },
+    fields: [
+      {
+        key: 'method',
+        label: '请求方法',
+        type: 'select',
+        options: [
+          { value: 'GET', label: 'GET' },
+          { value: 'POST', label: 'POST' },
+          { value: 'PUT', label: 'PUT' },
+          { value: 'PATCH', label: 'PATCH' },
+          { value: 'DELETE', label: 'DELETE' },
+          { value: 'HEAD', label: 'HEAD' },
+        ],
+      },
+      {
+        key: 'url',
+        label: '请求地址',
+        type: 'text',
+        required: true,
+        placeholder: 'https://api.example.com/hooks/deploy',
+        hint: '支持 http/https，可使用 ${{ vars.变量 }} 与 ${{ needs.节点.outputs.xxx }}',
+      },
+      {
+        key: 'headers',
+        label: '请求头（可选）',
+        type: 'textarea',
+        placeholder: 'Content-Type: application/json',
+        hint: '每行一个 Key: Value，例如 Authorization: Bearer ${{ vars.api_token }}；值支持 ${{ }} 表达式',
+      },
+      {
+        key: 'body',
+        label: '请求体（可选）',
+        type: 'textarea',
+        placeholder: '{"env":"${{ vars.env }}"}',
+        hint: 'GET/HEAD 请求会忽略请求体；支持 ${{ }} 表达式',
+      },
+    ],
+  },
+  feishu: {
+    label: '飞书机器人消息',
+    icon: 'bot',
+    description: '向飞书群自定义机器人 Webhook 发送消息，支持纯文本/富文本与签名校验。',
+    defaults: {
+      webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxx',
+      msgType: 'text',
+      title: '流水线通知',
+      message: '流水线 ${{ run.pipelineName }} 运行完成',
+      signSecret: '',
+    },
+    fields: [
+      {
+        key: 'webhook',
+        label: 'Webhook 地址',
+        type: 'text',
+        required: true,
+        placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxx',
+        hint: '建议放入密钥变量后写成 ${{ vars.feishu_webhook }}',
+      },
+      {
+        key: 'msgType',
+        label: '消息类型',
+        type: 'select',
+        options: [
+          { value: 'text', label: '纯文本' },
+          { value: 'post', label: '富文本（带标题）' },
+        ],
+      },
+      {
+        key: 'title',
+        label: '标题',
+        type: 'text',
+        placeholder: '流水线通知',
+        showWhen: { msgType: 'post' },
+      },
+      {
+        key: 'message',
+        label: '消息内容',
+        type: 'textarea',
+        required: true,
+        placeholder: '流水线 ${{ run.pipelineName }} 运行完成',
+        hint: '支持 ${{ vars.变量 }}、${{ run.* }} 与 ${{ needs.节点.outputs.xxx }}',
+      },
+      {
+        key: 'signSecret',
+        label: '签名密钥（可选）',
+        type: 'text',
+        hint: '机器人开启签名校验时填写；建议放入密钥变量后写成 ${{ vars.feishu_secret }}',
+      },
+    ],
+  },
+  approval: {
+    label: '人工审批',
+    icon: 'shield',
+    description: '暂停流水线等待人工批准，拒绝则节点失败；超时可拒绝或取消运行。',
+    defaults: { message: '请确认是否继续', timeoutSeconds: DEFAULT_APPROVAL_TIMEOUT_SECONDS, timeoutAction: 'reject' },
+    fields: [
+      { key: 'message', label: '审批说明', type: 'textarea', placeholder: '请确认是否继续' },
+      { key: 'timeoutSeconds', label: '超时时间（秒）', type: 'number', hint: '0 表示不超时，最长 86400' },
+      {
+        key: 'timeoutAction',
+        label: '超时处理',
+        type: 'select',
+        options: [
+          { value: 'reject', label: '拒绝该节点' },
+          { value: 'cancel', label: '取消整个运行' },
+        ],
+      },
+    ],
+  },
+}
+
+export const NODE_TYPES = Object.keys(NODE_DEFINITIONS)
+
+// 页面添加节点时的分组顺序，每个内置节点能力必须且只能归属一个分组。
+export const NODE_GROUPS = [
+  { key: 'command', label: '命令', icon: 'terminal', types: ['script', 'runner', 'docker'] },
+  { key: 'deploy', label: '发布部署', icon: 'upload', types: ['deploy'] },
+  { key: 'flow', label: '流程控制', icon: 'shield', types: ['approval'] },
+  { key: 'other', label: '其它', icon: 'globe', types: ['http'] },
+  { key: 'notify', label: '消息通知', icon: 'message-square', types: ['feishu'] },
+]

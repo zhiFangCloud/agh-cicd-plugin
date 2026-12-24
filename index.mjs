@@ -1,13 +1,12 @@
-import { main as legacy } from './src/generated/cicd-backend.mjs'
+import { defineAgnesPlugin } from '@agnes/plugin-runtime'
+import { registerPlugin } from './src/plugin.mjs'
+import { registerPipelineTools } from './src/pipeline-tools.mjs'
 import { registerSkills } from './src/skills.mjs'
-import { registerWorkflow } from './src/workflow.mjs'
-import { registerWorkflowTools } from './src/workflow-tools.mjs'
 
-export const main = {
-  ...legacy,
+export const main = defineAgnesPlugin({
   apply(ctx) {
-    legacy.apply(ctx)
-    registerWorkflowTools(ctx.tools, registerWorkflow(ctx))
+    const pluginApi = registerPlugin(ctx)
+    registerPipelineTools(ctx.tools, pluginApi)
     registerSkills(ctx.skills)
   },
-}
+})
