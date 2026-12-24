@@ -66,10 +66,9 @@ export function runGraphEdgeTone({ kind, sourceState, targetState }) {
   return 'idle'
 }
 
-// 粒子与流动虚线只在运行中的流转（flow）上出现；done/error/blocked/idle/muted
-// 等静态状态不运行动画，避免查看历史运行时持续消耗 CPU/GPU。
+// 粒子与流动虚线在有数据流向的连线上出现：正在流动（flow）与已完成流转（done）。
 export function runGraphEdgeAnimated(tone) {
-  return tone === 'flow'
+  return tone === 'flow' || tone === 'done'
 }
 
 // 直接依赖（传递归约）：运行快照里的 dependsOn 是编译后的有效依赖，留空的“默认依赖”

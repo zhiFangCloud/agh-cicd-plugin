@@ -266,8 +266,7 @@ test('连线状态跟随目标节点状态：进入失败为 error，进入成�
   assert.equal(runGraphEdgeTone({ kind: 'start', targetState: 'running' }), 'flow')
   assert.equal(runGraphEdgeTone({ kind: 'start', targetState: 'cancelled' }), 'muted')
   assert.equal(runGraphEdgeAnimated('flow'), true)
-  // 终态连线的流光与粒子动画关闭，历史运行查看时不再持续消耗资源。
-  assert.equal(runGraphEdgeAnimated('done'), false)
+  assert.equal(runGraphEdgeAnimated('done'), true)
   assert.equal(runGraphEdgeAnimated('idle'), false)
   assert.equal(runGraphEdgeAnimated('error'), false)
   assert.equal(runGraphEdgeAnimated('blocked'), false)

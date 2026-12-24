@@ -65,13 +65,13 @@ const APPROVAL_LABEL = {
 }
 const NODE_TYPE_LABEL = Object.fromEntries(NODE_TYPES.map((type) => [type, NODE_DEFINITIONS[type].label]))
 const NODE_TYPE_ACCENT = {
-  script: '#34dfff',
-  runner: '#5cc8ff',
-  docker: '#84aaff',
-  deploy: '#58e3c3',
-  approval: '#ffc65b',
-  http: '#b092ff',
-  feishu: '#ff76c6',
+  script: 'var(--pl-type-script)',
+  runner: 'var(--pl-type-runner)',
+  docker: 'var(--pl-type-docker)',
+  deploy: 'var(--pl-type-deploy)',
+  approval: 'var(--pl-type-approval)',
+  http: 'var(--pl-type-http)',
+  feishu: 'var(--pl-type-feishu)',
 }
 const RUN_TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'unknown'])
 const isRunActive = (state) => !state || !RUN_TERMINAL_STATES.has(state)
@@ -491,7 +491,7 @@ function FlowConnector({ onAdd }) {
 
 function FlowNodeTile({ node, selected, snapshot, onClick }) {
   const definition = NODE_DEFINITIONS[node.type] ?? { label: node.type || '节点', icon: 'file', fields: [] }
-  const accent = NODE_TYPE_ACCENT[node.type] ?? '#84aaff'
+  const accent = NODE_TYPE_ACCENT[node.type] ?? 'var(--pl-accent)'
   const missing = missingRequiredFields(node).length > 0
   const summary = nodeSummary(node, snapshot)
   const flags = []
@@ -763,7 +763,7 @@ function PipelineFlow({ draft, snapshot, activeNodeId, onEdit, onAddNode, onOpen
 
 function NodeConfigDrawer({ node, pipeline, snapshot, onChange, onDelete, onClose }) {
   const definition = NODE_DEFINITIONS[node.type] ?? { label: node.type, icon: 'file', fields: [], description: '' }
-  const accent = NODE_TYPE_ACCENT[node.type] ?? '#84aaff'
+  const accent = NODE_TYPE_ACCENT[node.type] ?? 'var(--pl-accent)'
   const allNodes = pipeline.stages.flatMap((stage, stageIndex) =>
     (stage.nodes ?? []).map((item) => ({ stageIndex, node: item })),
   )
@@ -1259,28 +1259,28 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         { className: 'pl-kpi-grid', 'aria-label': '工作台概览' },
         h(
           'div',
-          { className: 'pl-kpi-card', style: { '--kpi-accent': '#34dfff' } },
+          { className: 'pl-kpi-card', style: { '--kpi-accent': 'var(--pl-kpi-cyan)' } },
           h('span', { className: 'pl-kpi-label' }, '流水线资产'),
           h('strong', { className: 'pl-kpi-value' }, String(pipelines.length)),
           h('small', { className: 'pl-kpi-sub' }, `${totalStages} 个阶段 · ${totalNodes} 个节点`),
         ),
         h(
           'div',
-          { className: 'pl-kpi-card', style: { '--kpi-accent': '#84aaff' } },
+          { className: 'pl-kpi-card', style: { '--kpi-accent': 'var(--pl-kpi-blue)' } },
           h('span', { className: 'pl-kpi-label' }, '累计运行'),
           h('strong', { className: 'pl-kpi-value' }, String(runHistory.length)),
           h('small', { className: 'pl-kpi-sub' }, activeRuns > 0 ? `${activeRuns} 条正在活跃执行` : '当前无活跃运行'),
         ),
         h(
           'div',
-          { className: 'pl-kpi-card', style: { '--kpi-accent': '#58e3c3' } },
+          { className: 'pl-kpi-card', style: { '--kpi-accent': 'var(--pl-kpi-emerald)' } },
           h('span', { className: 'pl-kpi-label' }, '执行成功率'),
           h('strong', { className: 'pl-kpi-value' }, successRate),
           h('small', { className: 'pl-kpi-sub' }, `成功 ${succeededRuns} · 失败 ${failedRuns}`),
         ),
         h(
           'div',
-          { className: 'pl-kpi-card', style: { '--kpi-accent': '#b092ff' } },
+          { className: 'pl-kpi-card', style: { '--kpi-accent': 'var(--pl-kpi-violet)' } },
           h('span', { className: 'pl-kpi-label' }, 'Runner 机器'),
           h('strong', { className: 'pl-kpi-value' }, String(runners.length)),
           h('small', { className: 'pl-kpi-sub' }, `已验证指纹 ${verifiedRunners} 台`),
@@ -1825,7 +1825,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
 const RUN_GRAPH_LEGEND = ['running', 'waiting_approval', 'succeeded', 'failed', 'skipped', 'cancelled', 'pending']
 const RUN_GRAPH_EDGE_TONES = ['flow', 'done', 'error', 'blocked', 'idle', 'muted']
 const RUN_GRAPH_PARTICLES = [0, 1, 2, 3]
-const RUN_GRAPH_EDGE_DURATION = { flow: 1.05 }
+const RUN_GRAPH_EDGE_DURATION = { flow: 1.05, done: 2.6 }
 
 function prefersReducedMotion() {
   return (
@@ -2093,7 +2093,7 @@ function RunGraphView({ run, selectedNodeId, onSelectNode, zoom, nowMs, onScaleC
                       {
                         key: index,
                         className: index === 0 ? 'pl-rg-particle pl-rg-particle-lead' : 'pl-rg-particle',
-                        r: edge.tone === 'flow' ? (index === 0 ? 3.5 : 2.1) : index === 0 ? 2.7 : 1.7,
+                        r: edge.tone === 'flow' ? (index === 0 ? 4 : 2.5) : index === 0 ? 3.3 : 2.1,
                       },
                       h('animateMotion', {
                         dur: `${duration}s`,
@@ -3132,7 +3132,7 @@ function ConfigTab({ services, snapshot, refreshState }) {
               {
                 key: runner.id,
                 className: 'pl-runner-card',
-                style: { '--sheet-accent': runner.verified ? '#58e3c3' : '#ffc65b' },
+                style: { '--sheet-accent': runner.verified ? 'var(--pl-emerald)' : 'var(--pl-amber)' },
               },
               h(
                 'div',
