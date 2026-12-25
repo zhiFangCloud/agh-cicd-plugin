@@ -1073,7 +1073,16 @@ export function startPipelineRuntime(init, io = {}) {
         if (stat.size > MAX_FILE_NODE_BYTES) {
           throw new Error(`宿主机文件大小超过上限（${Math.round(MAX_FILE_NODE_BYTES / (1024 * 1024))} MiB）`)
         }
-        buffer = await readFile(hostPath)
+        let realHostPath
+        try {
+          realHostPath = await realpath(hostPath)
+        } catch {
+          throw new Error(`宿主机文件不存在：${maskSecrets(sourcePathRaw, runCtx.secrets)}`)
+        }
+        if (realHostPath.split(/[\\/]/u).some((segment) => segment && excludedPattern.test(segment))) {
+          throw new Error('出于安全限制，不允许读取密钥、凭据或受保护配置目录中的文件')
+        }
+        buffer = await readFile(realHostPath)
         appendLog(
           runCtx,
           rec,

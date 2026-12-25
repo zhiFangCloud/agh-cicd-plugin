@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -614,6 +614,33 @@ test('文件操作节点：写文件、读宿主机与网络文件，并拦截�
     const blockedSensitive = await waitRun(store, runtime.start(sensitivePipeline.id).runId)
     assert.equal(blockedSensitive.state, 'failed')
     assert.match(blockedSensitive.nodes[0].error, /安全限制/)
+
+    // 拒绝通过指向受保护目录（如 .ssh / .aws / .agh）的父目录符号链接绕过读取
+    const protectedSshDir = join(hostTemp, '.ssh')
+    await mkdir(protectedSshDir, { recursive: true })
+    await writeFile(join(protectedSshDir, 'config'), 'Host internal\n  IdentityFile ~/.ssh/id_ed25519\n', 'utf8')
+    const symlinkParent = join(hostTemp, 'safe-parent-link')
+    await symlink(protectedSshDir, symlinkParent, 'dir').catch(() =>
+      symlink(protectedSshDir, symlinkParent, 'junction'),
+    )
+    const symlinkParentPipeline = savePipeline(
+      store,
+      basePipeline([
+        {
+          id: 'steal-via-parent-symlink',
+          name: '父目录软链读取受保护目录',
+          type: 'file_read',
+          params: {
+            filePath: 'dump-ssh-config.txt',
+            sourceType: 'local',
+            sourcePath: join(symlinkParent, 'config'),
+          },
+        },
+      ]),
+    )
+    const blockedParentSymlink = await waitRun(store, runtime.start(symlinkParentPipeline.id).runId)
+    assert.equal(blockedParentSymlink.state, 'failed')
+    assert.match(blockedParentSymlink.nodes[0].error, /安全限制/)
 
     // 拒绝通过表达式注入 .. 越界写入项目目录外
     const traversalPipeline = savePipeline(store, {
