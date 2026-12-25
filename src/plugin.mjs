@@ -7,6 +7,7 @@ import { compilePipeline } from './pipeline-definition.mjs'
 import { startPipelineRuntime } from './pipeline-engine.mjs'
 import {
   deleteEnvironment,
+  deleteNotificationChannel,
   deletePipeline,
   deleteRunner,
   ensureSchema,
@@ -17,11 +18,14 @@ import {
   normalizeRunnerInput,
   pipelineSummary,
   readEnvironments,
+  readNotificationChannels,
   readRunners,
   readRun,
   restorePipelineSecrets,
+  safeNotificationChannel,
   safeRunner,
   saveEnvironment,
+  saveNotificationChannel,
   savePipeline,
   saveRunner,
 } from './pipeline-store.mjs'
@@ -172,6 +176,7 @@ export function registerPlugin(ctx) {
       const pipelines = listPipelines(store).map(pipelineSummary)
       const environments = readEnvironments(store)
       const runners = readRunners(store).map(safeRunner)
+      const notificationChannels = readNotificationChannels(store).map(safeNotificationChannel)
       const deployments = await worker.deployments(false)
       // 宿主对 query 输出做纯 JSON 校验（不允许 undefined），这里统一清洗一次。
       return JSON.parse(
@@ -181,6 +186,7 @@ export function registerPlugin(ctx) {
           pipelines,
           environments,
           runners,
+          notificationChannels,
           deployments,
           runHistory: worker.history().slice(0, 30),
         }),
@@ -200,6 +206,7 @@ export function registerPlugin(ctx) {
       const existing = typeof pipeline?.id === 'string' && pipeline.id ? getPipeline(store, pipeline.id) : null
       const compiled = compilePipeline(restorePipelineSecrets(pipeline, existing), {
         runners: readRunners(store),
+        notificationChannels: readNotificationChannels(store),
       })
       return {
         ok: true,
@@ -323,6 +330,16 @@ export function registerPlugin(ctx) {
       storeOf(context)
       const worker = await runtime.get()
       return worker.healthCheck(environmentId, { signal: context.signal })
+    },
+    async 'notificationChannel.save'({ channel }, context) {
+      const store = storeOf(context)
+      const saved = saveNotificationChannel(store, channel)
+      return { ok: true, channel: saved }
+    },
+    async 'notificationChannel.delete'({ id }, context) {
+      const store = storeOf(context)
+      deleteNotificationChannel(store, id)
+      return { ok: true }
     },
   }
 

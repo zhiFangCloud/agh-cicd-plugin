@@ -17,7 +17,7 @@ The **CI/CD** page shows the current plugin version next to the title and has th
 
 - **Pipelines**: pipeline list, create/edit/delete, run now.
 - **Runs**: filterable run history, run status graph and node logs.
-- **Configuration**: manage SSH Runner machines.
+- **Configuration**: manage SSH Runner machines and plugin-wide Notification channels.
 
 ## Quick start
 
@@ -25,31 +25,37 @@ The **CI/CD** page shows the current plugin version next to the title and has th
 2. In **Basic info**, set the name, optional code source (none / local directory snapshot / GitHub repository) and max parallel nodes.
 3. In **Variables**, add pipeline variables (mark sensitive ones as secret).
 4. In **Flow**, click **Add stage**, then **Add node**: pick a group, pick a capability, fill the inline node inspector panel on the right of the canvas and click **Done**.
-5. Click **Validate** and then **Save**.
-6. Click **Run** in the editor or **Run now** in the list, fill runtime variables if any, and open the run status graph.
+5. In **Notifications** (optional), select plugin-level notification channels (configured under **Configuration**) and customize per-lifecycle alert titles and message templates (`{{pipelineName}}`, `{{status}}`, `{{duration}}`, `{{error}}`, `{{vars.<name>}}`, etc.) for pipeline start, run progress, success and failure.
+6. Click **Validate** and then **Save**.
+7. Click **Run** in the editor or **Run now** in the list, fill runtime variables if any, and open the run status graph.
 
 ## Model
 
-- **Pipeline**: name, description, source, variables, max parallel nodes, stages.
+- **Pipeline**: name, description, source, variables, max parallel nodes, stages, notifications.
 - **Stage**: groups nodes. Nodes inside a stage run sequentially in list order by default (each node depends on the previous one); the first node of a stage depends on every node of the previous stage. Explicit `dependsOn` overrides the default dependencies.
 - **Node**: type, params, name, dependsOn, when, timeoutSeconds, retry, continueOnError.
 - **Source**: none uses an empty run workspace; local snapshots a local directory into the run workspace; github clones the given repository and ref. Pipeline definitions live only in the platform.
 
 ## Node capabilities
 
-Node picker groups: Commands, Deploy, Flow control, Other, Notifications. Each item shows a capability icon and a `?` help hint.
+Node picker groups: Commands, File operations, Deploy, Flow control, Other, Notifications. Each item shows a capability icon and a `?` help hint.
 
 | Group | Type | Purpose | Key params |
 | --- | --- | --- | --- |
 | Commands | `script` | Run a command/script on the AGH host | `shell` (`auto`/`powershell`/`cmd`/`bash`), `script`, `cwd` (`.` by default = run workspace, absolute paths allowed) |
 | Commands | `runner` | Run a shell script directly on an SSH runner without uploading the local workspace | `runnerId`, `script`, `workdir` (relative to the runner workdir or an absolute Linux path) |
 | Commands | `docker` | Use local Docker Desktop in a project directory | `projectDir` (required, `.` by default), `mode`: `commands` (`commands`), `build` (`context`, `dockerfile`, `imageName`, `tag`), `push` (`sourceImage`, `targetImage`) |
+| File operations | `file_write` | Write text content to a target file under the project directory | `filePath`, `content`, `projectDir` (`.` by default) |
+| File operations | `file_read` | Read a file from the host machine or an HTTP/HTTPS URL into the project directory | `filePath`, `sourceType` (`local`/`url`), `sourcePath` / `sourceUrl`, `projectDir` |
+| File operations | `cos` | Upload a project file to Tencent Cloud COS or download a COS object into the project directory | `action` (`upload`/`download`), `region`, `bucket`, `secretId`, `secretKey`, `objectKey`, `localPath`, `projectDir` |
 | Deploy | `deploy` | Deploy an image to a container configured directly in the node | `host` (`local` or runner id), `name`, `image`, `bind`, `port`, `containerPort`, `url`, `healthPath` |
 | Flow control | `approval` | Pause the run for manual approval | `message`, `timeoutSeconds`, `timeoutAction` |
 | Other | `http` | Send an HTTP request | `method`, `url`, `headers` (`Key: Value` lines), `body` |
 | Notifications | `feishu` | Send a message to a Feishu group custom bot webhook | `webhook`, `msgType` (`text`/`post`), `title`, `message`, `signSecret` |
+| Notifications | `wecom` | Send a message to a WeCom (Enterprise WeChat) group bot webhook | `webhook`, `msgType` (`text`/`markdown`), `message` |
+| Notifications | `dingtalk` | Send a message to a DingTalk group custom bot webhook | `webhook`, `msgType` (`text`/`markdown`), `title`, `message`, `signSecret` |
 
-Node outputs: `docker` build/push expose `outputs.image`; `deploy` exposes `outputs.container` and `outputs.url`; `http` exposes `outputs.status` and `outputs.body`; `feishu` exposes `outputs.ok` and `outputs.status`; `script`/`runner` expose `outputs.stdout`.
+Node outputs: `docker` build/push expose `outputs.image`; `file_write` exposes `outputs.path` and `outputs.bytes`; `file_read` exposes `outputs.path`, `outputs.bytes` and text `outputs.content`; `cos` exposes `outputs.ok`, `outputs.action`, `outputs.url`, `outputs.objectKey`, `outputs.path` and `outputs.bytes`; `deploy` exposes `outputs.container` and `outputs.url`; `http` exposes `outputs.status` and `outputs.body`; `feishu`/`wecom`/`dingtalk` expose `outputs.ok` and `outputs.status`; `script`/`runner` expose `outputs.stdout`.
 
 Common node options: upstream dependency checkboxes, `when` condition (`== != > < >= <= && || !` and parentheses), timeout (max 7200s), retry attempts/interval, and continue on error.
 

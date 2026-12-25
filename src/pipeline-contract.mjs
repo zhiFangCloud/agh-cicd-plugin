@@ -141,6 +141,16 @@ export const PIPELINE_SERVICES = [
   service('deployment.health', 'query', object({ environmentId: str(1, 128) }), {
     maxResultBytes: 131_072,
   }),
+  service('notificationChannel.save', 'effect', object({ channel: looseObject() }), {
+    approval: 'always',
+    destructive: false,
+    openWorld: false,
+  }),
+  service('notificationChannel.delete', 'effect', object({ id: str(1, 128) }), {
+    approval: 'always',
+    destructive: true,
+    openWorld: false,
+  }),
 ]
 
 export const PIPELINE_SERVICE_NAMES = PIPELINE_SERVICES.map((item) => item.name)

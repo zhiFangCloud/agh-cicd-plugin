@@ -108,7 +108,20 @@ test('校验缺失机器、环境、表达式与环依赖', () => {
 test('校验节点类型与参数，自动补全默认值', () => {
   assert.deepEqual(
     NODE_TYPES.sort(),
-    ['approval', 'deploy', 'docker', 'feishu', 'http', 'runner', 'script'].sort(),
+    [
+      'approval',
+      'cos',
+      'deploy',
+      'dingtalk',
+      'docker',
+      'feishu',
+      'file_read',
+      'file_write',
+      'http',
+      'runner',
+      'script',
+      'wecom',
+    ].sort(),
   )
 
   const duplicate = sample()
@@ -200,6 +213,101 @@ test('校验 HTTP 请求与飞书机器人节点参数', () => {
   assert.ok(feishuErrors.some((message) => message.includes('消息类型必须是 text 或 post')))
   assert.ok(feishuErrors.some((message) => message.includes('请填写消息内容')))
   assert.ok(feishuErrors.some((message) => message.includes('签名密钥不能包含换行符')))
+
+  const validExtra = sample()
+  validExtra.stages[0].nodes.push(
+    {
+      id: 'fw',
+      name: '写构建信息',
+      type: 'file_write',
+      params: { filePath: 'dist/info.json', content: '{"env":"${{ vars.env }}"}', projectDir: '.' },
+    },
+    {
+      id: 'fr-local',
+      name: '读本地配置',
+      type: 'file_read',
+      params: { filePath: 'config/local.json', sourceType: 'local', sourcePath: '/opt/shared/app.json' },
+    },
+    {
+      id: 'fr-url',
+      name: '读远程配置',
+      type: 'file_read',
+      params: { filePath: 'config/remote.json', sourceType: 'url', sourceUrl: 'https://example.com/${{ vars.env }}.json' },
+    },
+    {
+      id: 'cos-up',
+      name: '上传产物',
+      type: 'cos',
+      params: {
+        action: 'upload',
+        region: 'ap-guangzhou',
+        bucket: 'demo-1250000000',
+        secretId: '${{ vars.env }}',
+        secretKey: '${{ vars.env }}',
+        objectKey: 'releases/app.tar.gz',
+        localPath: 'dist/app.tar.gz',
+      },
+    },
+    {
+      id: 'notify-wecom',
+      name: '企微通知',
+      type: 'wecom',
+      params: {
+        webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo',
+        msgType: 'markdown',
+        message: '发布 **${{ vars.env }}** 成功',
+      },
+    },
+    {
+      id: 'notify-dingtalk',
+      name: '钉钉通知',
+      type: 'dingtalk',
+      params: {
+        webhook: 'https://oapi.dingtalk.com/robot/send?access_token=demo',
+        msgType: 'markdown',
+        title: '发布通知',
+        message: '发布 ${{ vars.env }} 成功',
+        signSecret: 'SECdemo',
+      },
+    },
+  )
+  assert.deepEqual(compilePipeline(validExtra, resources).errors, [])
+
+  const badExtra = sample()
+  badExtra.stages[0].nodes = [
+    { id: 'bad-fw', name: '越界写', type: 'file_write', params: { filePath: '../escape.txt', content: 'x' } },
+    { id: 'bad-fr', name: '缺源读', type: 'file_read', params: { filePath: 'a.txt', sourceType: 'local', sourcePath: '' } },
+    {
+      id: 'bad-cos',
+      name: '错COS',
+      type: 'cos',
+      params: {
+        action: 'sync',
+        region: 'BAD_REGION',
+        bucket: 'BAD_BUCKET',
+        secretId: '',
+        secretKey: '',
+        objectKey: 'a/../b',
+        localPath: '../x',
+      },
+    },
+    { id: 'bad-wecom', name: '错企微', type: 'wecom', params: { webhook: 'ftp://bad', msgType: 'card', message: '' } },
+    { id: 'bad-ding', name: '错钉钉', type: 'dingtalk', params: { webhook: 'not-url', msgType: 'post', message: '' } },
+  ]
+  const extraErrors = compilePipeline(badExtra, resources).errors
+  assert.ok(extraErrors.some((e) => e.path.endsWith('bad-fw') === false && e.path.includes('nodes[0].params.filePath')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[1].params.sourcePath')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.action')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.region')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.bucket')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.secretId')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.secretKey')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.objectKey')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[2].params.localPath')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[3].params.webhook')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[3].params.msgType')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[4].params.webhook')))
+  assert.ok(extraErrors.some((e) => e.path.includes('nodes[4].params.msgType')))
 })
 
 test('Runner 工作目录支持相对路径与 Linux 绝对路径', () => {
@@ -223,7 +331,7 @@ test('Runner 工作目录支持相对路径与 Linux 绝对路径', () => {
 test('节点能力分组覆盖全部内置节点且顺序固定', () => {
   assert.deepEqual(
     NODE_GROUPS.map((group) => group.label),
-    ['命令', '发布部署', '流程控制', '其它', '消息通知'],
+    ['命令', '文件操作', '发布部署', '流程控制', '其它', '消息通知'],
   )
   const grouped = NODE_GROUPS.flatMap((group) => group.types)
   assert.deepEqual([...grouped].sort(), [...NODE_TYPES].sort())
@@ -260,4 +368,53 @@ test('effect 服务必须声明 requiresApproval always', () => {
   const effects = PIPELINE_SERVICES.filter((item) => item.kind === 'effect')
   assert.ok(effects.length > 0)
   for (const item of effects) assert.equal(item.effectPolicy.requiresApproval, 'always', item.name)
+})
+
+test('校验工作流通知提醒渠道引用与自定义模板规则', () => {
+  const notifyResources = {
+    ...resources,
+    notificationChannels: [
+      { id: 'ch_wecom', name: '研发企微群', type: 'wecom' },
+      { id: 'ch_ding', name: '值班钉钉群', type: 'dingtalk' },
+      { id: 'ch_feishu', name: '发布飞书群', type: 'feishu' },
+      { id: 'ch_hook', name: '运维回调', type: 'webhook' },
+    ],
+  }
+  const valid = sample({
+    notifications: {
+      events: {
+        started: {
+          enabled: true,
+          channelIds: ['ch_wecom'],
+          title: '【启动】{{pipelineName}}',
+          template: '环境 {{vars.env}} 已启动 (#{{shortRunId}})',
+        },
+        running: { enabled: true, channelIds: ['ch_wecom', 'ch_feishu'] },
+        succeeded: { enabled: true, channelIds: ['ch_wecom', 'ch_hook'] },
+        failed: {
+          enabled: true,
+          channelIds: ['ch_ding', 'ch_hook'],
+          title: '【告警】{{pipelineName}} 失败',
+          template: '原因：{{error}}，耗时 {{duration}}',
+        },
+      },
+    },
+  })
+  const compiled = compilePipeline(valid, notifyResources)
+  assert.deepEqual(compiled.errors, [])
+  assert.equal(compiled.pipeline.notifications.events.started.title, '【启动】{{pipelineName}}')
+
+  const invalid = sample({
+    notifications: {
+      events: {
+        started: { enabled: true, channelIds: [], title: 'a\nb' },
+        failed: { enabled: true, channelIds: ['missing'], template: 'x'.repeat(9000) },
+      },
+    },
+  })
+  const errs = compilePipeline(invalid, notifyResources).errors
+  assert.ok(errs.some((e) => e.path === 'notifications.events.started.channelIds'))
+  assert.ok(errs.some((e) => e.path === 'notifications.events.started.title'))
+  assert.ok(errs.some((e) => e.path === 'notifications.events.failed.channelIds'))
+  assert.ok(errs.some((e) => e.path === 'notifications.events.failed.template'))
 })

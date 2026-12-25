@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { validateExpression } from './expression.mjs'
 import { DEFAULT_APPROVAL_TIMEOUT_SECONDS, NODE_DEFINITIONS, NODE_TYPES } from './node-catalog.mjs'
+import { normalizeNotifications, validateNotifications } from './pipeline-notifications.mjs'
 
 export { DEFAULT_APPROVAL_TIMEOUT_SECONDS, NODE_DEFINITIONS, NODE_TYPES }
 
@@ -17,7 +18,16 @@ export const TERMINAL_RUN_STATES = new Set(['succeeded', 'failed', 'cancelled', 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/u
 const absolutePathPattern = /^(?:[a-z]:[\\/]|[\\/])/iu
 const relativeSafePath = (value) =>
-  !value.startsWith('/') && !/^[a-z]:/iu.test(value) && !value.split(/[\\/]/u).includes('..')
+  !value.startsWith('/') &&
+  !value.startsWith('\\') &&
+  !/^[a-z]:/iu.test(value) &&
+  !value.split(/[\\/]/u).includes('..')
+const relativeSafeFilePath = (value) =>
+  Boolean(value) &&
+  value !== '.' &&
+  !/[\\/]$/u.test(value) &&
+  relativeSafePath(value)
+const cosSlugPattern = /^[a-z0-9][a-z0-9-]{1,126}$/u
 const imageNamePattern = /^[a-z0-9][a-z0-9._/-]*$/u
 const tagPattern = /^[\w][\w.-]{0,127}$/u
 const imageRefPattern =
@@ -109,6 +119,7 @@ export function normalizePipeline(input) {
           nodes: Array.isArray(stage?.nodes) ? stage.nodes.map(normalizeNode) : [],
         }))
       : [],
+    notifications: normalizeNotifications(source.notifications),
   }
 }
 
@@ -256,6 +267,96 @@ function validateNodeParams(node, addError) {
     const signSecret = stringField('signSecret', 1024)
     if (/[\r\n\0]/u.test(signSecret)) addError('params.signSecret', '签名密钥不能包含换行符')
     checkExpr('signSecret')
+  } else if (type === 'file_write') {
+    const filePath = stringField('filePath', 512, true)
+    if (/[\r\n\0]/u.test(filePath)) addError('params.filePath', '文件名称不能包含换行符')
+    else if (filePath && !filePath.includes('${{') && !relativeSafeFilePath(filePath))
+      addError('params.filePath', '文件名称必须是项目目录内的相对文件路径，不能包含 ..')
+    checkExpr('filePath')
+    stringField('content', 131072)
+    checkExpr('content')
+    const projectDir = stringField('projectDir', 1024)
+    if (/[\r\n\0]/u.test(projectDir)) addError('params.projectDir', '项目目录不能包含换行符')
+    checkExpr('projectDir')
+  } else if (type === 'file_read') {
+    const filePath = stringField('filePath', 512, true)
+    if (/[\r\n\0]/u.test(filePath)) addError('params.filePath', '文件名称不能包含换行符')
+    else if (filePath && !filePath.includes('${{') && !relativeSafeFilePath(filePath))
+      addError('params.filePath', '文件名称必须是项目目录内的相对文件路径，不能包含 ..')
+    checkExpr('filePath')
+    const sourceType = stringField('sourceType', 16) || 'local'
+    if (!['local', 'url'].includes(sourceType)) addError('params.sourceType', '读取来源必须是 local 或 url')
+    if (sourceType === 'local') {
+      const sourcePath = stringField('sourcePath', 1024, true)
+      if (/[\r\n\0]/u.test(sourcePath)) addError('params.sourcePath', '宿主机文件路径不能包含换行符')
+      checkExpr('sourcePath')
+    } else if (sourceType === 'url') {
+      const sourceUrl = stringField('sourceUrl', 2048, true)
+      if (/[\r\n\0]/u.test(sourceUrl)) addError('params.sourceUrl', '网络文件地址不能包含换行符')
+      if (sourceUrl && !sourceUrl.includes('${{') && !validHttpUrl(sourceUrl))
+        addError('params.sourceUrl', '网络文件地址必须是有效的 HTTP 或 HTTPS 地址')
+      checkExpr('sourceUrl')
+    }
+    const projectDir = stringField('projectDir', 1024)
+    if (/[\r\n\0]/u.test(projectDir)) addError('params.projectDir', '项目目录不能包含换行符')
+    checkExpr('projectDir')
+  } else if (type === 'cos') {
+    const action = stringField('action', 16) || 'upload'
+    if (!['upload', 'download'].includes(action)) addError('params.action', '操作类型必须是 upload 或 download')
+    const region = stringField('region', 64, true)
+    if (/[\r\n\0]/u.test(region)) addError('params.region', '所属地域不能包含换行符')
+    else if (region && !region.includes('${{') && !cosSlugPattern.test(region))
+      addError('params.region', '请输入有效的 COS 地域标识，例如 ap-guangzhou')
+    checkExpr('region')
+    const bucket = stringField('bucket', 128, true)
+    if (/[\r\n\0]/u.test(bucket)) addError('params.bucket', '存储桶不能包含换行符')
+    else if (bucket && !bucket.includes('${{') && !cosSlugPattern.test(bucket))
+      addError('params.bucket', '请输入有效的 COS 存储桶名称，例如 examplebucket-1250000000')
+    checkExpr('bucket')
+    const secretId = stringField('secretId', 256, true)
+    if (/[\r\n\0]/u.test(secretId)) addError('params.secretId', 'SecretId 不能包含换行符')
+    checkExpr('secretId')
+    const secretKey = stringField('secretKey', 256, true)
+    if (/[\r\n\0]/u.test(secretKey)) addError('params.secretKey', 'SecretKey 不能包含换行符')
+    checkExpr('secretKey')
+    const objectKey = stringField('objectKey', 1024, true)
+    if (/[\r\n\0]/u.test(objectKey)) addError('params.objectKey', 'COS 对象路径不能包含换行符')
+    else if (objectKey && !objectKey.includes('${{') && objectKey.split('/').includes('..'))
+      addError('params.objectKey', 'COS 对象路径不能包含 ..')
+    checkExpr('objectKey')
+    const localPath = stringField('localPath', 512, true)
+    if (/[\r\n\0]/u.test(localPath)) addError('params.localPath', '项目内文件路径不能包含换行符')
+    else if (localPath && !localPath.includes('${{') && !relativeSafeFilePath(localPath))
+      addError('params.localPath', '项目内文件路径必须是项目目录内的相对文件路径，不能包含 ..')
+    checkExpr('localPath')
+    const projectDir = stringField('projectDir', 1024)
+    if (/[\r\n\0]/u.test(projectDir)) addError('params.projectDir', '项目目录不能包含换行符')
+    checkExpr('projectDir')
+  } else if (type === 'wecom') {
+    const webhook = stringField('webhook', 2048, true)
+    if (/[\r\n\0]/u.test(webhook)) addError('params.webhook', 'Webhook 地址不能包含换行符')
+    if (webhook && !webhook.includes('${{') && !validHttpUrl(webhook))
+      addError('params.webhook', 'Webhook 地址必须是有效的 HTTP 或 HTTPS 地址')
+    checkExpr('webhook')
+    const msgType = stringField('msgType', 16) || 'text'
+    if (!['text', 'markdown'].includes(msgType)) addError('params.msgType', '消息类型必须是 text 或 markdown')
+    stringField('message', 16384, true)
+    checkExpr('message')
+  } else if (type === 'dingtalk') {
+    const webhook = stringField('webhook', 2048, true)
+    if (/[\r\n\0]/u.test(webhook)) addError('params.webhook', 'Webhook 地址不能包含换行符')
+    if (webhook && !webhook.includes('${{') && !validHttpUrl(webhook))
+      addError('params.webhook', 'Webhook 地址必须是有效的 HTTP 或 HTTPS 地址')
+    checkExpr('webhook')
+    const msgType = stringField('msgType', 16) || 'text'
+    if (!['text', 'markdown'].includes(msgType)) addError('params.msgType', '消息类型必须是 text 或 markdown')
+    stringField('title', 200)
+    checkExpr('title')
+    stringField('message', 16384, true)
+    checkExpr('message')
+    const signSecret = stringField('signSecret', 1024)
+    if (/[\r\n\0]/u.test(signSecret)) addError('params.signSecret', '加签密钥不能包含换行符')
+    checkExpr('signSecret')
   } else if (type === 'approval') {
     stringField('message', 1000)
     const timeout = Number(params.timeoutSeconds ?? DEFAULT_APPROVAL_TIMEOUT_SECONDS)
@@ -364,6 +465,9 @@ export function compilePipeline(input, resources = {}) {
     })
   })
   if (nodeCount > MAX_NODES) add('stages', `节点总数不能超过 ${MAX_NODES} 个`)
+
+  const notificationChannels = Array.isArray(resources.notificationChannels) ? resources.notificationChannels : null
+  validateNotifications(input?.notifications, add, notificationChannels)
 
   const flatNodes = pipeline.stages.flatMap((stage, stageIndex) =>
     stage.nodes.map((node) => ({ ...node, stageIndex, stageName: stage.name })),

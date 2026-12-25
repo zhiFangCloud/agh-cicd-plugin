@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startPipelineRuntime } from '../src/pipeline-engine.mjs'
-import { ensureSchema, savePipeline, SECRET_MASK, storeKeys } from '../src/pipeline-store.mjs'
+import { ensureSchema, saveNotificationChannel, savePipeline, SECRET_MASK, storeKeys } from '../src/pipeline-store.mjs'
 
 function memoryStore() {
   const map = new Map()
@@ -46,7 +49,15 @@ function createRuntime(ioOverrides = {}) {
 // 用公网测试域名触发真实 SSRF 校验，再把请求转发到本机测试服务器。
 function testFetch(serverUrl) {
   return (url, init) =>
-    globalThis.fetch(String(url).replace('http://api.example.test', serverUrl).replace('https://open.feishu.cn', serverUrl), init)
+    globalThis.fetch(
+      String(url)
+        .replace('http://api.example.test', serverUrl)
+        .replace('https://open.feishu.cn', serverUrl)
+        .replace('https://qyapi.weixin.qq.com', serverUrl)
+        .replace('https://oapi.dingtalk.com', serverUrl)
+        .replace('https://demo-1250000000.cos.ap-guangzhou.myqcloud.com', serverUrl),
+      init,
+    )
 }
 
 async function waitFor(check, label = '条件', timeoutMs = 8000) {
@@ -499,4 +510,502 @@ test('script 节点工作目录限制在工作区或代码来源目录内', asyn
   const run = await waitRun(store, runtime.start(pipeline.id).runId)
   assert.equal(run.state, 'failed')
   assert.match(run.nodes[0].error, /必须位于运行工作区或本地代码来源目录内/)
+})
+
+test('文件操作节点：写文件、读宿主机与网络文件，并拦截越界路径与敏感文件读取', async () => {
+  const hostTemp = await mkdtemp(join(tmpdir(), 'cicd-file-node-'))
+  const hostInput = join(hostTemp, 'seed.json')
+  const protectedEnv = join(hostTemp, '.env.production')
+  await writeFile(hostInput, '{"from":"host"}', 'utf8')
+  await writeFile(protectedEnv, 'SECRET_KEY=topsecret', 'utf8')
+
+  const server = await withServer((req, res) => {
+    if (req.url === '/remote.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('hello-from-remote')
+      return
+    }
+    res.writeHead(404)
+    res.end('missing')
+  })
+
+  try {
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
+    const pipeline = savePipeline(store, {
+      name: 'file-ops-flow',
+      variables: [{ name: 'tag', value: 'v1.2.0' }],
+      stages: [
+        {
+          name: '文件读写',
+          nodes: [
+            {
+              id: 'w1',
+              name: '写版本文件',
+              type: 'file_write',
+              params: { filePath: 'out/meta.txt', content: 'tag=${{ vars.tag }}' },
+            },
+            {
+              id: 'r1',
+              name: '读宿主机种子',
+              type: 'file_read',
+              params: { filePath: 'in/seed.json', sourceType: 'local', sourcePath: hostInput },
+            },
+            {
+              id: 'r2',
+              name: '读网络配置',
+              type: 'file_read',
+              params: { filePath: 'in/remote.txt', sourceType: 'url', sourceUrl: 'http://api.example.test/remote.txt' },
+            },
+            {
+              id: 'w2',
+              name: '合并写入',
+              type: 'file_write',
+              params: {
+                filePath: 'out/merged.txt',
+                content: '${{ needs.读宿主机种子.outputs.content }}|${{ needs.读网络配置.outputs.content }}',
+              },
+            },
+            {
+              id: 'verify-meta',
+              name: '回读版本文件',
+              type: 'file_read',
+              params: {
+                filePath: 'verify/meta-copy.txt',
+                sourceType: 'local',
+                sourcePath: 'out/meta.txt',
+              },
+            },
+            {
+              id: 'verify-merged',
+              name: '回读合并文件',
+              type: 'file_read',
+              params: {
+                filePath: 'verify/merged-copy.txt',
+                sourceType: 'local',
+                sourcePath: 'out/merged.txt',
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const run = await waitRun(store, runtime.start(pipeline.id).runId)
+    assert.equal(run.state, 'succeeded', run.error)
+    assert.equal(run.nodes.find((n) => n.id === 'w1').outputs.path, 'out/meta.txt')
+    assert.equal(run.nodes.find((n) => n.id === 'r2').outputs.content, 'hello-from-remote')
+    assert.equal(run.nodes.find((n) => n.id === 'verify-meta').outputs.content, 'tag=v1.2.0')
+    assert.equal(
+      run.nodes.find((n) => n.id === 'verify-merged').outputs.content,
+      '{"from":"host"}|hello-from-remote',
+    )
+
+    // 拒绝读取受保护敏感文件（如 .env*）
+    const sensitivePipeline = savePipeline(
+      store,
+      basePipeline([
+        {
+          id: 'steal',
+          name: '读取敏感文件',
+          type: 'file_read',
+          params: { filePath: 'dump.txt', sourceType: 'local', sourcePath: protectedEnv },
+        },
+      ]),
+    )
+    const blockedSensitive = await waitRun(store, runtime.start(sensitivePipeline.id).runId)
+    assert.equal(blockedSensitive.state, 'failed')
+    assert.match(blockedSensitive.nodes[0].error, /安全限制/)
+
+    // 拒绝通过表达式注入 .. 越界写入项目目录外
+    const traversalPipeline = savePipeline(store, {
+      name: 'file-escape',
+      variables: [{ name: 'badPath', value: '../escape.txt' }],
+      stages: [
+        {
+          name: '越界',
+          nodes: [
+            {
+              id: 'esc',
+              name: '越界写入',
+              type: 'file_write',
+              params: { filePath: '${{ vars.badPath }}', content: 'nope' },
+            },
+          ],
+        },
+      ],
+    })
+    const blockedTraversal = await waitRun(store, runtime.start(traversalPipeline.id).runId)
+    assert.equal(blockedTraversal.state, 'failed')
+    assert.match(blockedTraversal.nodes[0].error, /相对文件路径/)
+  } finally {
+    await server.close()
+    await rm(hostTemp, { recursive: true, force: true })
+  }
+})
+
+test('COS 操作节点：支持签名上传与下载并脱敏密钥、解析错误响应', async () => {
+  const objects = new Map()
+  const authHeaders = []
+  const server = await withServer((req, res, body) => {
+    authHeaders.push({ method: req.method, url: req.url, auth: req.headers.authorization })
+    if (req.url === '/forbidden/item.txt') {
+      res.writeHead(403, { 'Content-Type': 'application/xml' })
+      res.end('<Error><Code>AccessDenied</Code><Message>Access Denied.</Message></Error>')
+      return
+    }
+    if (req.method === 'PUT') {
+      objects.set(req.url, body)
+      res.writeHead(200, { ETag: '"etag-1"' })
+      res.end()
+      return
+    }
+    if (req.method === 'GET' && objects.has(req.url)) {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+      res.end(objects.get(req.url))
+      return
+    }
+    res.writeHead(404, { 'Content-Type': 'application/xml' })
+    res.end('<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>')
+  })
+
+  try {
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
+    const pipeline = savePipeline(store, {
+      name: 'cos-roundtrip',
+      stages: [
+        {
+          name: 'COS 传输',
+          nodes: [
+            {
+              id: 'prep',
+              name: '生成产物',
+              type: 'file_write',
+              params: { filePath: 'dist/artifact.txt', content: 'cos-payload-123' },
+            },
+            {
+              id: 'up',
+              name: '上传到COS',
+              type: 'cos',
+              params: {
+                action: 'upload',
+                region: 'ap-guangzhou',
+                bucket: 'demo-1250000000',
+                secretId: 'AKIDTestCosId99999999999',
+                secretKey: 'TestCosSecretKey8888888888',
+                objectKey: 'releases/v1/artifact.txt',
+                localPath: 'dist/artifact.txt',
+              },
+            },
+            {
+              id: 'down',
+              name: '从COS下载',
+              type: 'cos',
+              params: {
+                action: 'download',
+                region: 'ap-guangzhou',
+                bucket: 'demo-1250000000',
+                secretId: 'AKIDTestCosId99999999999',
+                secretKey: 'TestCosSecretKey8888888888',
+                objectKey: 'releases/v1/artifact.txt',
+                localPath: 'restored/artifact.txt',
+              },
+            },
+            {
+              id: 'check',
+              name: '校验下载文件',
+              type: 'file_read',
+              params: {
+                filePath: 'verify/artifact-copy.txt',
+                sourceType: 'local',
+                sourcePath: 'restored/artifact.txt',
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const run = await waitRun(store, runtime.start(pipeline.id).runId)
+    assert.equal(run.state, 'succeeded', run.error)
+    assert.equal(objects.get('/releases/v1/artifact.txt'), 'cos-payload-123')
+    assert.equal(authHeaders.length, 2)
+    assert.match(authHeaders[0].auth, /^q-sign-algorithm=sha1&q-ak=AKIDTestCosId99999999999&/)
+    assert.match(authHeaders[1].auth, /&q-header-list=host&q-url-param-list=&q-signature=[0-9a-f]{40}$/)
+    const upNode = run.nodes.find((n) => n.id === 'up')
+    assert.equal(upNode.outputs.ok, true)
+    assert.equal(upNode.outputs.bytes, 15)
+    assert.equal(upNode.params.secretId, SECRET_MASK)
+    assert.equal(upNode.params.secretKey, SECRET_MASK)
+    assert.equal(JSON.stringify(run).includes('TestCosSecretKey8888888888'), false)
+    assert.equal(run.nodes.find((n) => n.id === 'check').outputs.content, 'cos-payload-123')
+
+    const denied = savePipeline(
+      store,
+      basePipeline([
+        {
+          id: 'deny',
+          name: '无权限下载',
+          type: 'cos',
+          params: {
+            action: 'download',
+            region: 'ap-guangzhou',
+            bucket: 'demo-1250000000',
+            secretId: 'AKIDTestCosId99999999999',
+            secretKey: 'TestCosSecretKey8888888888',
+            objectKey: 'forbidden/item.txt',
+            localPath: 'out.txt',
+          },
+        },
+      ]),
+    )
+    const deniedRun = await waitRun(store, runtime.start(denied.id).runId)
+    assert.equal(deniedRun.state, 'failed')
+    assert.match(deniedRun.nodes[0].error, /AccessDenied/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('企微机器人与钉钉机器人节点：发送消息、加签校验与官方域名限制', async () => {
+  const received = []
+  const server = await withServer((req, res, body) => {
+    const payload = JSON.parse(body)
+    received.push({ url: req.url, payload })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    if (req.url.startsWith('/cgi-bin/webhook/send')) {
+      res.end(JSON.stringify({ errcode: 0, errmsg: 'ok' }))
+      return
+    }
+    if (req.url.startsWith('/robot/send')) {
+      const parsed = new URL(req.url, 'http://localhost')
+      const ts = parsed.searchParams.get('timestamp')
+      const sign = parsed.searchParams.get('sign')
+      const expected = ts
+        ? createHmac('sha256', 'SECdingSecret123').update(`${ts}\nSECdingSecret123`).digest('base64')
+        : ''
+      if (sign !== expected) {
+        res.end(JSON.stringify({ errcode: 310000, errmsg: 'sign not match' }))
+        return
+      }
+      res.end(JSON.stringify({ errcode: 0, errmsg: 'ok' }))
+      return
+    }
+    res.end(JSON.stringify({ errcode: 40001, errmsg: 'unknown endpoint' }))
+  })
+
+  try {
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
+    const pipeline = savePipeline(store, {
+      name: 'chatops-bots',
+      variables: [{ name: 'env', value: 'staging' }],
+      stages: [
+        {
+          name: '通知',
+          nodes: [
+            {
+              id: 'wc',
+              name: '企微通知',
+              type: 'wecom',
+              params: {
+                webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-secret-key',
+                msgType: 'markdown',
+                message: '环境 **${{ vars.env }}** 构建完成',
+              },
+            },
+            {
+              id: 'dt',
+              name: '钉钉通知',
+              type: 'dingtalk',
+              params: {
+                webhook: 'https://oapi.dingtalk.com/robot/send?access_token=ding-secret-token',
+                msgType: 'markdown',
+                title: '构建战报',
+                message: '环境 ${{ vars.env }} 已就绪',
+                signSecret: 'SECdingSecret123',
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const run = await waitRun(store, runtime.start(pipeline.id).runId)
+    assert.equal(run.state, 'succeeded', run.error)
+    assert.equal(received.length, 2)
+    assert.deepEqual(received[0].payload, {
+      msgtype: 'markdown',
+      markdown: { content: '环境 **staging** 构建完成' },
+    })
+    assert.deepEqual(received[1].payload, {
+      msgtype: 'markdown',
+      markdown: { title: '构建战报', text: '环境 staging 已就绪' },
+    })
+    assert.equal(JSON.stringify(run).includes('wecom-secret-key'), false)
+    assert.equal(JSON.stringify(run).includes('ding-secret-token'), false)
+    assert.equal(JSON.stringify(run).includes('SECdingSecret123'), false)
+
+    // 拒绝非官方 Webhook 域名
+    const spoofed = savePipeline(
+      store,
+      basePipeline([
+        {
+          id: 'bad-host',
+          name: '伪造域名',
+          type: 'wecom',
+          params: { webhook: 'https://evil.example.com/hook', msgType: 'text', message: 'hi' },
+        },
+      ]),
+    )
+    const spoofedRun = await waitRun(store, runtime.start(spoofed.id).runId)
+    assert.equal(spoofedRun.state, 'failed')
+    assert.match(spoofedRun.nodes[0].error, /qyapi\.weixin\.qq\.com/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('工作流通知提醒：引用插件全局通知渠道、支持自定义消息模板与变量插值且失败不阻断流水线', async () => {
+  const deliveries = []
+  const server = await withServer((req, res, body) => {
+    const payload = JSON.parse(body)
+    deliveries.push({ url: req.url, headers: req.headers, payload })
+    if (req.url.startsWith('/fail-hook')) {
+      res.writeHead(502, { 'Content-Type': 'text/plain' })
+      res.end('gateway bad')
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ errcode: 0, code: 0, errmsg: 'ok' }))
+  })
+
+  try {
+    const { store, runtime } = createRuntime({ fetch: testFetch(server.url) })
+    const wcChannel = saveNotificationChannel(store, {
+      name: '日常企微群',
+      type: 'wecom',
+      webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=notify-wc-secret',
+    })
+    const customChannel = saveNotificationChannel(store, {
+      name: '运维网关',
+      type: 'webhook',
+      webhook: 'http://api.example.test/hooks/cicd',
+      secretToken: 'notify-header-secret',
+    })
+    const brokenChannel = saveNotificationChannel(store, {
+      name: '异常回调',
+      type: 'webhook',
+      webhook: 'http://api.example.test/fail-hook',
+    })
+    const dtChannel = saveNotificationChannel(store, {
+      name: '值班钉钉',
+      type: 'dingtalk',
+      webhook: 'https://oapi.dingtalk.com/robot/send?access_token=notify-dt-secret',
+      signSecret: 'SECnotifyDing999',
+    })
+
+    const okPipeline = savePipeline(store, {
+      name: 'notify-success-flow',
+      variables: [
+        { name: 'env', value: 'prod-cn' },
+        { name: 'apiKey', value: 'TOP_SECRET_999', secret: true },
+      ],
+      notifications: {
+        events: {
+          started: {
+            enabled: true,
+            channelIds: [wcChannel.id],
+            title: '【自定义启动】{{pipelineName}} ({{vars.env}})',
+            template: '启动环境：{{vars.env}} · 密钥掩码：{{vars.apiKey}} · #{{shortRunId}}',
+          },
+          running: {
+            enabled: true,
+            channelIds: [customChannel.id],
+            title: '【自定义进度】{{pipelineName}}',
+            template: '进展={{detail}} ({{completedNodes}}/{{totalNodes}})',
+          },
+          succeeded: { enabled: true, channelIds: [wcChannel.id, brokenChannel.id] },
+          failed: { enabled: true, channelIds: [customChannel.id] },
+        },
+      },
+      stages: [
+        {
+          name: '构建',
+          nodes: [{ id: 's1', name: '步骤一', type: 'script', params: { script: 'echo step1' } }],
+        },
+        {
+          name: '验证',
+          nodes: [{ id: 's2', name: '步骤二', type: 'script', params: { script: 'echo step2' } }],
+        },
+      ],
+    })
+
+    const { runId: okRunId } = runtime.start(okPipeline.id)
+    await waitRun(store, okRunId)
+    const okRun = await waitFor(() => {
+      const current = store.get(storeKeys.run(okRunId))
+      return current && runtime.activeRunIds().length === 0 ? current : null
+    }, '成功流水线通知投递完成')
+    // 即使 brokenChannel 返回 502，也不应导致流水线自身失败
+    assert.equal(okRun.state, 'succeeded', okRun.error)
+    assert.equal(okRun.notifications.length, 5)
+    assert.equal(okRun.notifications.filter((item) => item.event === 'started').length, 1)
+    assert.equal(okRun.notifications.filter((item) => item.event === 'running').length, 2)
+    assert.equal(okRun.notifications.filter((item) => item.event === 'succeeded').length, 2)
+    assert.equal(okRun.notifications.some((item) => item.channelId === brokenChannel.id && item.ok === false), true)
+    assert.equal(JSON.stringify(okRun).includes('notify-wc-secret'), false)
+    assert.equal(JSON.stringify(okRun).includes('notify-header-secret'), false)
+    assert.equal(JSON.stringify(okRun).includes('TOP_SECRET_999'), false)
+
+    const wcStarted = deliveries.find(
+      (d) => d.url.startsWith('/cgi-bin/webhook/send') && d.payload.markdown?.content?.includes('【自定义启动】'),
+    )
+    assert.ok(wcStarted)
+    assert.match(wcStarted.payload.markdown.content, /prod-cn/)
+    assert.match(wcStarted.payload.markdown.content, /密钥掩码：\*\*\*/)
+    assert.equal(wcStarted.payload.markdown.content.includes('TOP_SECRET_999'), false)
+
+    const customRunning = deliveries.find((d) => d.url === '/hooks/cicd' && d.payload.event === 'running')
+    assert.ok(customRunning)
+    assert.equal(customRunning.headers['x-cicd-token'], 'notify-header-secret')
+    assert.equal(customRunning.payload.title, '【自定义进度】notify-success-flow')
+    assert.match(customRunning.payload.body, /进入阶段 1\/2「构建」/)
+
+    // 失败流水线仅触发勾选了 failed 的钉钉渠道并渲染自定义失败模板
+    deliveries.length = 0
+    const failPipeline = savePipeline(store, {
+      name: 'notify-fail-flow',
+      notifications: {
+        events: {
+          started: { enabled: false, channelIds: [dtChannel.id] },
+          running: { enabled: false, channelIds: [] },
+          succeeded: { enabled: false, channelIds: [] },
+          failed: {
+            enabled: true,
+            channelIds: [dtChannel.id],
+            title: '【紧急告警】{{pipelineName}} 执行失败',
+            template: '故障摘要：{{error}}\n耗时：{{duration}}',
+          },
+        },
+      },
+      stages: [
+        {
+          name: '失败阶段',
+          nodes: [{ id: 'boom', name: '故意失败', type: 'script', params: { script: 'exit 1' } }],
+        },
+      ],
+    })
+    const { runId: failRunId } = runtime.start(failPipeline.id)
+    await waitRun(store, failRunId)
+    const failRun = await waitFor(() => {
+      const current = store.get(storeKeys.run(failRunId))
+      return current && runtime.activeRunIds().length === 0 ? current : null
+    }, '失败流水线通知投递完成')
+    assert.equal(failRun.state, 'failed')
+    assert.equal(deliveries.length, 1)
+    assert.equal(deliveries[0].payload.msgtype, 'markdown')
+    assert.equal(deliveries[0].payload.markdown.title, '【紧急告警】notify-fail-flow 执行失败')
+    assert.match(deliveries[0].payload.markdown.text, /故障摘要：.*故意失败/)
+    assert.equal(failRun.notifications.length, 1)
+    assert.equal(failRun.notifications[0].event, 'failed')
+    assert.equal(failRun.notifications[0].ok, true)
+  } finally {
+    await server.close()
+  }
 })

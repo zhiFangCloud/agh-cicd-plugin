@@ -17,6 +17,7 @@ export function maskSecrets(text, secrets = []) {
     /\bgithub_pat_[A-Za-z0-9_]{20,}\b/gu,
     /\bsk-[A-Za-z0-9_-]{16,}\b/gu,
     /\bAKIA[0-9A-Z]{16}\b/gu,
+    /\bAKID[0-9A-Za-z]{20,}\b/gu,
     /((?:token|password|passwd|secret|api[_-]?key|access[_-]?key)\s*[:=]\s*)['"]?[^\s'"]{6,}/giu,
   ]
   for (const pattern of patterns)

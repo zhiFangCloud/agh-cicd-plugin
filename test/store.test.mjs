@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   appendDeploymentRecord,
   deleteEnvironment,
+  deleteNotificationChannel,
   deletePipeline,
   deleteRunner,
   ensureSchema,
@@ -10,6 +11,7 @@ import {
   readDeployment,
   readDeploymentHistory,
   readEnvironments,
+  readNotificationChannels,
   readRunners,
   getPipeline,
   importLegacyResources,
@@ -17,6 +19,7 @@ import {
   readRun,
   registerRun,
   saveEnvironment,
+  saveNotificationChannel,
   savePipeline,
   saveRunner,
   runSummary,
@@ -210,12 +213,46 @@ test('运行记录、部署记录与历史裁剪', () => {
 test('流水线密钥脱敏并在保存时沿用旧值', () => {
   const store = memoryStore()
   ensureSchema(store)
+  const dingChannel = saveNotificationChannel(store, {
+    name: '告警钉钉',
+    type: 'dingtalk',
+    webhook: 'https://oapi.dingtalk.com/robot/send?access_token=real-notify-ding',
+    signSecret: 'SECnotifyRealSecret',
+  })
+  assert.equal(dingChannel.webhook, SECRET_MASK)
+  assert.equal(dingChannel.signSecret, SECRET_MASK)
+  assert.equal(JSON.stringify(dingChannel).includes('real-notify-ding'), false)
+  // 编辑通知渠道名称且保留脱敏占位时，应沿用已保存的真实 Webhook 与加签密钥
+  const updatedDing = saveNotificationChannel(store, {
+    id: dingChannel.id,
+    name: '值班告警钉钉',
+    type: 'dingtalk',
+    webhook: SECRET_MASK,
+    signSecret: SECRET_MASK,
+  })
+  assert.equal(updatedDing.name, '值班告警钉钉')
+  assert.equal(
+    readNotificationChannels(store)[0].webhook,
+    'https://oapi.dingtalk.com/robot/send?access_token=real-notify-ding',
+  )
+  assert.equal(readNotificationChannels(store)[0].signSecret, 'SECnotifyRealSecret')
+
   const saved = savePipeline(store, {
     name: 'secrets',
     variables: [
       { name: 'token', value: 'real-secret-token', secret: true },
       { name: 'env', value: 'prod' },
     ],
+    notifications: {
+      events: {
+        failed: {
+          enabled: true,
+          channelIds: [dingChannel.id],
+          title: '自定义告警：{{pipelineName}}',
+          template: '故障：{{error}}',
+        },
+      },
+    },
     stages: [
       {
         name: '阶段',
@@ -239,6 +276,42 @@ test('流水线密钥脱敏并在保存时沿用旧值', () => {
               headers: 'Content-Type: application/json\nAuthorization: Bearer real-token',
             },
           },
+          {
+            id: 'n3',
+            name: 'COS上传',
+            type: 'cos',
+            params: {
+              action: 'upload',
+              region: 'ap-guangzhou',
+              bucket: 'demo-1250000000',
+              secretId: 'AKIDRealSecretIdValue12345',
+              secretKey: 'RealCosSecretKeyValue67890',
+              objectKey: 'pkg/app.zip',
+              localPath: 'dist/app.zip',
+            },
+          },
+          {
+            id: 'n4',
+            name: '企微',
+            type: 'wecom',
+            params: {
+              webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=real-wecom-key',
+              msgType: 'text',
+              message: 'ok',
+            },
+          },
+          {
+            id: 'n5',
+            name: '钉钉',
+            type: 'dingtalk',
+            params: {
+              webhook: 'https://oapi.dingtalk.com/robot/send?access_token=real-ding-token',
+              msgType: 'markdown',
+              title: '通知',
+              message: 'ok',
+              signSecret: 'SECrealDingSecret',
+            },
+          },
         ],
       },
     ],
@@ -249,15 +322,45 @@ test('流水线密钥脱敏并在保存时沿用旧值', () => {
   assert.equal(masked.stages[0].nodes[0].params.webhook, SECRET_MASK)
   assert.equal(masked.stages[0].nodes[0].params.signSecret, SECRET_MASK)
   assert.match(masked.stages[0].nodes[1].params.headers, /Authorization: ••••••••/)
+  assert.equal(masked.stages[0].nodes[2].params.secretId, SECRET_MASK)
+  assert.equal(masked.stages[0].nodes[2].params.secretKey, SECRET_MASK)
+  assert.equal(masked.stages[0].nodes[3].params.webhook, SECRET_MASK)
+  assert.equal(masked.stages[0].nodes[4].params.webhook, SECRET_MASK)
+  assert.equal(masked.stages[0].nodes[4].params.signSecret, SECRET_MASK)
   assert.equal(JSON.stringify(masked).includes('real-secret-token'), false)
   assert.equal(JSON.stringify(masked).includes('real-hook'), false)
   assert.equal(JSON.stringify(masked).includes('real-sign-secret'), false)
+  assert.equal(JSON.stringify(masked).includes('AKIDRealSecretIdValue12345'), false)
+  assert.equal(JSON.stringify(masked).includes('RealCosSecretKeyValue67890'), false)
+  assert.equal(JSON.stringify(masked).includes('real-wecom-key'), false)
+  assert.equal(JSON.stringify(masked).includes('real-ding-token'), false)
+  assert.equal(JSON.stringify(masked).includes('SECrealDingSecret'), false)
+
+  // 被流水线引用中的插件通知渠道拒绝直接删除
+  assert.throws(() => deleteNotificationChannel(store, dingChannel.id), /正在被使用/)
 
   savePipeline(store, masked)
   const restored = getPipeline(store, saved.id)
   assert.equal(restored.variables[0].value, 'real-secret-token')
+  assert.equal(restored.notifications.events.failed.title, '自定义告警：{{pipelineName}}')
+  assert.equal(restored.notifications.events.failed.template, '故障：{{error}}')
+
+  deletePipeline(store, saved.id)
+  deleteNotificationChannel(store, dingChannel.id)
+  assert.equal(readNotificationChannels(store).length, 0)
   assert.equal(restored.stages[0].nodes[0].params.webhook, 'https://open.feishu.cn/open-apis/bot/v2/hook/real-hook')
   assert.equal(restored.stages[0].nodes[0].params.signSecret, 'real-sign-secret')
+  assert.equal(restored.stages[0].nodes[2].params.secretId, 'AKIDRealSecretIdValue12345')
+  assert.equal(restored.stages[0].nodes[2].params.secretKey, 'RealCosSecretKeyValue67890')
+  assert.equal(
+    restored.stages[0].nodes[3].params.webhook,
+    'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=real-wecom-key',
+  )
+  assert.equal(
+    restored.stages[0].nodes[4].params.webhook,
+    'https://oapi.dingtalk.com/robot/send?access_token=real-ding-token',
+  )
+  assert.equal(restored.stages[0].nodes[4].params.signSecret, 'SECrealDingSecret')
   assert.match(restored.stages[0].nodes[1].params.headers, /Authorization: Bearer real-token/)
 })
 

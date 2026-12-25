@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { compilePipeline, MAX_RUN_HISTORY } from './pipeline-definition.mjs'
+import {
+  MAX_GLOBAL_NOTIFICATION_CHANNELS,
+  NOTIFICATION_CHANNEL_DEFINITIONS,
+  NOTIFICATION_EVENT_KEYS,
+  normalizeNotifications,
+  validateGlobalNotificationChannel,
+} from './pipeline-notifications.mjs'
 
 export const SCHEMA_VERSION = '1.0.0'
 
@@ -15,6 +22,7 @@ export const storeKeys = {
   deploymentHistory: (environmentId) => `pl.deployment-history:${environmentId}`,
   healthHistory: (environmentId) => `pl.health-history:${environmentId}`,
   runners: 'runners',
+  notificationChannels: 'pl.notification-channels',
 }
 
 export const initialEnvironment = {
@@ -201,6 +209,7 @@ export function ensureSchema(store) {
   store.set(storeKeys.deploymentIndex, [])
   store.set(storeKeys.schema, SCHEMA_VERSION)
   if (!Array.isArray(store.get(storeKeys.runners))) store.set(storeKeys.runners, [])
+  if (!Array.isArray(store.get(storeKeys.notificationChannels))) store.set(storeKeys.notificationChannels, [])
   return true
 }
 
@@ -228,13 +237,22 @@ function maskHeaderText(text) {
 // 向页面、Agent 工具与运行快照输出前脱敏敏感参数（保留结构，供编辑时识别并沿用旧值）。
 export function maskNodeParams(type, params) {
   const cloned = JSON.parse(JSON.stringify(params ?? {}))
-  if (type === 'feishu') {
+  if (type === 'feishu' || type === 'dingtalk') {
     if (cloned.webhook) cloned.webhook = SECRET_MASK
     if (cloned.signSecret) cloned.signSecret = SECRET_MASK
+  } else if (type === 'wecom') {
+    if (cloned.webhook) cloned.webhook = SECRET_MASK
+  } else if (type === 'cos') {
+    if (cloned.secretId) cloned.secretId = SECRET_MASK
+    if (cloned.secretKey) cloned.secretKey = SECRET_MASK
   } else if (type === 'http') {
     if (cloned.headers) cloned.headers = maskHeaderText(cloned.headers)
   }
   return cloned
+}
+
+export function maskNotifications(notifications) {
+  return normalizeNotifications(notifications)
 }
 
 export function maskPipeline(pipeline) {
@@ -251,6 +269,7 @@ export function maskPipeline(pipeline) {
       params: maskNodeParams(node.type, node.params),
     })),
   }))
+  cloned.notifications = maskNotifications(cloned.notifications)
   return cloned
 }
 
@@ -266,6 +285,7 @@ export function pipelineSummary(pipeline) {
     updatedAt: masked.updatedAt,
     maxParallelNodes: masked.maxParallelNodes,
     variables: masked.variables ?? [],
+    notifications: masked.notifications,
     stages: (masked.stages ?? []).map((stage) => ({
       name: stage.name,
       nodes: (stage.nodes ?? []).map((node) => ({ id: node.id, name: node.name, type: node.type })),
@@ -322,9 +342,14 @@ export function restorePipelineSecrets(input, existing) {
       const previous = existingNodes.get(node.id)
       if (!previous || !node?.params) return node
       const params = { ...node.params }
-      if (node.type === 'feishu') {
+      if (node.type === 'feishu' || node.type === 'dingtalk') {
         if ('webhook' in params) params.webhook = keepSecretValue(params.webhook, previous.params?.webhook)
         if ('signSecret' in params) params.signSecret = keepSecretValue(params.signSecret, previous.params?.signSecret)
+      } else if (node.type === 'wecom') {
+        if ('webhook' in params) params.webhook = keepSecretValue(params.webhook, previous.params?.webhook)
+      } else if (node.type === 'cos') {
+        if ('secretId' in params) params.secretId = keepSecretValue(params.secretId, previous.params?.secretId)
+        if ('secretKey' in params) params.secretKey = keepSecretValue(params.secretKey, previous.params?.secretKey)
       } else if (node.type === 'http' && 'headers' in params) {
         params.headers = restoreHeaderSecrets(params.headers, previous.params?.headers)
       }
@@ -357,6 +382,7 @@ export function savePipeline(store, input) {
   const compiled = compilePipeline(effectiveInput, {
     runners: readRunners(store),
     environments: readEnvironments(store),
+    notificationChannels: readNotificationChannels(store),
   })
   if (compiled.errors.length) {
     const error = new Error(compiled.errors[0].message)
@@ -578,6 +604,111 @@ export function deleteRunner(store, id) {
   store.set(
     storeKeys.runners,
     runners.filter((row) => row.id !== id),
+  )
+}
+
+// ---- global notification channels -------------------------------------------
+
+export function readNotificationChannels(store) {
+  const rows = readArray(store, storeKeys.notificationChannels)
+  return rows.filter((row) => row && typeof row.id === 'string')
+}
+
+export function safeNotificationChannel(channel) {
+  return {
+    id: channel.id,
+    name: channel.name,
+    type: channel.type,
+    hasWebhook: Boolean(channel.webhook),
+    hasSignSecret: Boolean(channel.signSecret),
+    hasSecretToken: Boolean(channel.secretToken),
+    webhook: channel.webhook ? SECRET_MASK : '',
+    signSecret: channel.signSecret ? SECRET_MASK : '',
+    secretToken: channel.secretToken ? SECRET_MASK : '',
+    ...(channel.updatedAt ? { updatedAt: channel.updatedAt } : {}),
+  }
+}
+
+export function saveNotificationChannel(store, input) {
+  const channels = readNotificationChannels(store)
+  const existing = typeof input?.id === 'string' && input.id ? channels.find((row) => row.id === input.id) : undefined
+  if (input?.id && !existing) throw new Error('通知渠道不存在或已被删除')
+  if (!existing && channels.length >= MAX_GLOBAL_NOTIFICATION_CHANNELS) {
+    throw new Error(`全局通知渠道不能超过 ${MAX_GLOBAL_NOTIFICATION_CHANNELS} 个`)
+  }
+
+  const type = String(input?.type ?? existing?.type ?? 'wecom').trim() || 'wecom'
+  const def = NOTIFICATION_CHANNEL_DEFINITIONS[type]
+  const sameType = existing !== undefined && existing.type === type
+  const name = String(input?.name ?? existing?.name ?? '').trim()
+
+  const rawWebhook = input?.webhook === undefined || input?.webhook === null ? '' : String(input.webhook).trim()
+  const webhook = sameType ? keepSecretValue(rawWebhook, existing.webhook) : rawWebhook
+
+  const rawSignSecret =
+    input?.signSecret === undefined || input?.signSecret === null ? '' : String(input.signSecret).trim()
+  const signSecret = !def?.hasSignSecret
+    ? ''
+    : input?.clearSignSecret
+      ? ''
+      : sameType
+        ? keepSecretValue(rawSignSecret, existing.signSecret)
+        : rawSignSecret
+
+  const rawSecretToken =
+    input?.secretToken === undefined || input?.secretToken === null ? '' : String(input.secretToken).trim()
+  const secretToken = !def?.hasSecretToken
+    ? ''
+    : input?.clearSecretToken
+      ? ''
+      : sameType
+        ? keepSecretValue(rawSecretToken, existing.secretToken)
+        : rawSecretToken
+
+  const candidate = {
+    id: existing?.id ?? `ch_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
+    name,
+    type,
+    webhook,
+    ...(signSecret ? { signSecret } : {}),
+    ...(secretToken ? { secretToken } : {}),
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+
+  const errors = validateGlobalNotificationChannel(candidate)
+  if (errors.length) throw new Error(errors[0])
+
+  if (channels.some((row) => row.id !== candidate.id && row.name.toLowerCase() === candidate.name.toLowerCase())) {
+    throw new Error(`已存在同名通知渠道「${candidate.name}」`)
+  }
+
+  const next = existing ? channels.map((row) => (row.id === candidate.id ? candidate : row)) : [...channels, candidate]
+  store.set(storeKeys.notificationChannels, next)
+  return safeNotificationChannel(candidate)
+}
+
+export function pipelineReferencesNotificationChannel(pipelines, channelId) {
+  const refs = []
+  for (const pipeline of pipelines) {
+    const events = pipeline.notifications?.events
+    if (!events || typeof events !== 'object') continue
+    const used = NOTIFICATION_EVENT_KEYS.some(
+      (key) => Array.isArray(events[key]?.channelIds) && events[key].channelIds.includes(channelId),
+    )
+    if (used) refs.push(`流水线「${pipeline.name}」`)
+  }
+  return refs
+}
+
+export function deleteNotificationChannel(store, id) {
+  const channels = readNotificationChannels(store)
+  if (!channels.some((row) => row.id === id)) throw new Error('通知渠道不存在或已被删除')
+  const refs = pipelineReferencesNotificationChannel(listPipelines(store), id)
+  if (refs.length) throw new Error(`此通知渠道正在被使用，请先解除流水线引用：${refs.join('、')}`)
+  store.set(
+    storeKeys.notificationChannels,
+    channels.filter((row) => row.id !== id),
   )
 }
 

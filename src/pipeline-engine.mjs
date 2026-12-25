@@ -1,14 +1,15 @@
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { evaluateCondition, interpolate } from './expression.mjs'
 import {
   checkLocalDocker,
+  excludedPattern,
   localCommand,
   maskSecrets,
   shellQuote,
@@ -16,6 +17,10 @@ import {
   transfer,
 } from './pipeline-exec.mjs'
 import { TERMINAL_RUN_STATES, compilePipeline } from './pipeline-definition.mjs'
+import {
+  NOTIFICATION_CHANNEL_DEFINITIONS,
+  buildNotificationMessage,
+} from './pipeline-notifications.mjs'
 import { parseDockerCommand } from './pipeline-exec.mjs'
 import {
   SECRET_MASK,
@@ -36,6 +41,7 @@ import {
   readDeploymentHistory,
   readEnvironments,
   readHealthHistory,
+  readNotificationChannels,
   readRun,
   readRunners,
   registerRun,
@@ -78,6 +84,12 @@ const tagPattern = /^[\w][\w.-]{0,127}$/u
 const imageRefPattern =
   /^(?:[a-z0-9][a-z0-9.-]*(?::[1-9]\d{0,4})?\/)?(?:[a-z0-9]+(?:[._-]+[a-z0-9]+)*\/)*[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[\w][\w.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/u
 const FEISHU_WEBHOOK_HOSTS = new Set(['open.feishu.cn', 'open.larksuite.com'])
+const WECOM_WEBHOOK_HOSTS = new Set(['qyapi.weixin.qq.com'])
+const DINGTALK_WEBHOOK_HOSTS = new Set(['oapi.dingtalk.com', 'api.dingtalk.com'])
+const cosSlugPattern = /^[a-z0-9][a-z0-9-]{1,126}$/u
+const isCosOfficialHost = (hostname) =>
+  /^[a-z0-9][a-z0-9-]{1,126}\.cos\.[a-z0-9][a-z0-9-]{1,62}\.myqcloud\.com$/u.test(hostname)
+const MAX_FILE_NODE_BYTES = 64 * 1024 * 1024
 
 // 校验 realpath 后的目标仍在根目录内，防止通过符号链接逃逸目录边界。
 async function realWithin(root, candidate) {
@@ -126,11 +138,19 @@ export function isBlockedAddress(value) {
   return true
 }
 
-async function assertPublicHttpUrl(raw, label, { allowedHosts, lookupHost } = {}) {
+async function assertPublicHttpUrl(
+  raw,
+  label,
+  { allowedHosts, allowedHostPredicate, allowedHostsMessage, lookupHost } = {},
+) {
   const parsed = requireHttpUrl(raw, label)
   const hostname = parsed.hostname.replace(/^\[|\]$/gu, '').toLowerCase()
   if (allowedHosts && !allowedHosts.has(hostname))
-    throw new Error(`${label}必须是飞书或 Lark 官方 Webhook 地址（open.feishu.cn / open.larksuite.com）`)
+    throw new Error(
+      allowedHostsMessage ?? `${label}必须是飞书或 Lark 官方 Webhook 地址（open.feishu.cn / open.larksuite.com）`,
+    )
+  if (allowedHostPredicate && !allowedHostPredicate(hostname))
+    throw new Error(allowedHostsMessage ?? `${label}域名不在允许列表中`)
   if (isIP(hostname)) {
     if (isBlockedAddress(hostname)) throw new Error(`${label}不能指向本机、内网或保留地址`)
     return parsed
@@ -212,6 +232,111 @@ function requireHttpUrl(raw, label) {
 
 function feishuSignature(secret, timestamp) {
   return createHmac('sha256', `${timestamp}\n${secret}`).update('').digest('base64')
+}
+
+function dingtalkSignature(secret, timestamp) {
+  return createHmac('sha256', secret).update(`${timestamp}\n${secret}`).digest('base64')
+}
+
+function cosUrlEncode(value) {
+  return encodeURIComponent(String(value)).replace(
+    /[!'()*]/gu,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  )
+}
+
+export function cosAuthorization({
+  method,
+  uriPathname,
+  host,
+  secretId,
+  secretKey,
+  nowSec = Math.floor(Date.now() / 1000),
+}) {
+  const keyTime = `${nowSec - 60};${nowSec + 3600}`
+  const signKey = createHmac('sha1', secretKey).update(keyTime).digest('hex')
+  const httpString = `${method.toLowerCase()}\n${uriPathname}\n\nhost=${cosUrlEncode(host.toLowerCase())}\n`
+  const stringToSign = `sha1\n${keyTime}\n${createHash('sha1').update(httpString).digest('hex')}\n`
+  const signature = createHmac('sha1', signKey).update(stringToSign).digest('hex')
+  return `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${keyTime}&q-key-time=${keyTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`
+}
+
+async function readLimitedBytes(response, maxBytes = MAX_FILE_NODE_BYTES) {
+  const contentLength = Number(response.headers?.get?.('content-length'))
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new Error(`文件大小超过上限（${Math.round(maxBytes / (1024 * 1024))} MiB）`)
+  }
+  const reader = response.body?.getReader?.()
+  if (!reader) {
+    const ab = await response.arrayBuffer()
+    if (ab.byteLength > maxBytes)
+      throw new Error(`文件大小超过上限（${Math.round(maxBytes / (1024 * 1024))} MiB）`)
+    return Buffer.from(ab)
+  }
+  const chunks = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw new Error(`文件大小超过上限（${Math.round(maxBytes / (1024 * 1024))} MiB）`)
+    }
+    chunks.push(Buffer.from(value))
+  }
+  return Buffer.concat(chunks, total)
+}
+
+function bufferTextPreview(buffer, secrets) {
+  const probe = buffer.subarray(0, Math.min(buffer.byteLength, 8192))
+  if (probe.includes(0)) return null
+  const decoded = buffer.subarray(0, Math.min(buffer.byteLength, 16384)).toString('utf8')
+  return maskSecrets(decoded, secrets).slice(0, 4000)
+}
+
+async function resolveSafeProjectFile(projectDir, rawRelPath, label, { mustExist = false } = {}) {
+  const trimmed = String(rawRelPath ?? '').trim()
+  if (!trimmed) throw new Error(`请填写${label}`)
+  if (/[\r\n\0]/u.test(trimmed)) throw new Error(`${label}不能包含换行符`)
+  if (
+    trimmed === '.' ||
+    /[\\/]$/u.test(trimmed) ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\') ||
+    /^[a-z]:/iu.test(trimmed) ||
+    trimmed.split(/[\\/]/u).includes('..')
+  ) {
+    throw new Error(`${label}必须是项目目录内的相对文件路径，不能包含 ..`)
+  }
+  const realRoot = await realpath(projectDir)
+  const targetPath = resolve(realRoot, trimmed)
+  if (targetPath === realRoot || !within(realRoot, targetPath)) {
+    throw new Error(`${label}必须位于项目目录内`)
+  }
+  let ancestor = dirname(targetPath)
+  while (!existsSync(ancestor) && ancestor !== realRoot) {
+    const next = dirname(ancestor)
+    if (next === ancestor) break
+    ancestor = next
+  }
+  const realAncestor = await realpath(ancestor)
+  if (realAncestor !== realRoot && !within(realRoot, realAncestor)) {
+    throw new Error(`${label}不能通过符号链接越出项目目录`)
+  }
+  if (existsSync(targetPath)) {
+    const stat = await lstat(targetPath)
+    if (stat.isSymbolicLink()) throw new Error(`${label}不能指向符号链接`)
+    if (stat.isDirectory()) throw new Error(`${label}不能是目录`)
+    if (mustExist && !stat.isFile()) throw new Error(`${label}不是普通文件`)
+  } else if (mustExist) {
+    throw new Error(`${label}不存在：${trimmed}`)
+  }
+  return {
+    fullPath: targetPath,
+    relPath: relative(realRoot, targetPath).replaceAll('\\', '/'),
+  }
 }
 
 function envForNode(runCtx, rec, extra = {}) {
@@ -907,6 +1032,195 @@ export function startPipelineRuntime(init, io = {}) {
       if (result.code !== 0) throw new Error(`Runner 命令执行失败（退出码 ${result.code}）`)
       return { stdout: maskSecrets(result.stdout.trim(), runCtx.secrets).slice(-4000) }
     }
+    if (def.type === 'file_write') {
+      const projectDirRaw = render(params.projectDir ?? '', scope, '项目目录').trim() || '.'
+      const projectDir = await resolveNodePath(runCtx, projectDirRaw, '项目目录')
+      const filePathRaw = render(params.filePath ?? '', scope, '文件名称').trim()
+      const { fullPath, relPath } = await resolveSafeProjectFile(projectDir, filePathRaw, '文件名称')
+      const content = render(params.content ?? '', scope, '文件内容')
+      const buffer = Buffer.from(content, 'utf8')
+      if (buffer.byteLength > MAX_FILE_NODE_BYTES) {
+        throw new Error(`写入文件大小超过上限（${Math.round(MAX_FILE_NODE_BYTES / (1024 * 1024))} MiB）`)
+      }
+      await mkdir(dirname(fullPath), { recursive: true })
+      await writeFile(fullPath, buffer)
+      appendLog(runCtx, rec, `已写入文件 ${relPath}（${buffer.byteLength} B）`, { immediate: true })
+      return { path: relPath, bytes: buffer.byteLength }
+    }
+    if (def.type === 'file_read') {
+      const projectDirRaw = render(params.projectDir ?? '', scope, '项目目录').trim() || '.'
+      const projectDir = await resolveNodePath(runCtx, projectDirRaw, '项目目录')
+      const filePathRaw = render(params.filePath ?? '', scope, '文件名称').trim()
+      const { fullPath, relPath } = await resolveSafeProjectFile(projectDir, filePathRaw, '文件名称')
+      const sourceType = (String(render(params.sourceType ?? 'local', scope, '读取来源')).trim() || 'local').toLowerCase()
+      let buffer
+      if (sourceType === 'local') {
+        const sourcePathRaw = render(params.sourcePath ?? '', scope, '宿主机文件路径').trim()
+        if (!sourcePathRaw) throw new Error('请填写宿主机文件路径')
+        if (/[\r\n\0]/u.test(sourcePathRaw)) throw new Error('宿主机文件路径不能包含换行符')
+        const hostPath = isAbsolute(sourcePathRaw) ? resolve(sourcePathRaw) : resolve(runCtx.workspace, sourcePathRaw)
+        if (hostPath.split(/[\\/]/u).some((segment) => segment && excludedPattern.test(segment))) {
+          throw new Error('出于安全限制，不允许读取密钥、凭据或受保护配置目录中的文件')
+        }
+        let stat
+        try {
+          stat = await lstat(hostPath)
+        } catch {
+          throw new Error(`宿主机文件不存在：${maskSecrets(sourcePathRaw, runCtx.secrets)}`)
+        }
+        if (stat.isSymbolicLink()) throw new Error('出于安全限制，不允许通过符号链接读取宿主机文件')
+        if (!stat.isFile()) throw new Error('宿主机路径不是普通文件')
+        if (stat.size > MAX_FILE_NODE_BYTES) {
+          throw new Error(`宿主机文件大小超过上限（${Math.round(MAX_FILE_NODE_BYTES / (1024 * 1024))} MiB）`)
+        }
+        buffer = await readFile(hostPath)
+        appendLog(
+          runCtx,
+          rec,
+          `已从宿主机读取 ${maskSecrets(sourcePathRaw, runCtx.secrets)} → ${relPath}（${buffer.byteLength} B）`,
+          { immediate: true },
+        )
+      } else if (sourceType === 'url') {
+        const sourceUrl = render(params.sourceUrl ?? '', scope, '网络文件地址').trim()
+        if (!sourceUrl) throw new Error('请填写网络文件地址')
+        await assertPublicHttpUrl(sourceUrl, '网络文件地址', { lookupHost: io.lookupHost })
+        const maskedUrl = maskSecrets(sourceUrl, runCtx.secrets)
+        appendLog(runCtx, rec, `下载网络文件 ${maskedUrl} → ${relPath}`, { immediate: true })
+        let response
+        try {
+          response = await fetchImpl(sourceUrl, {
+            method: 'GET',
+            signal: attemptSignal,
+            redirect: 'manual',
+          })
+        } catch (error) {
+          if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
+          throw new Error(`读取网络文件失败：${errorText(error)}`)
+        }
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel?.().catch(() => {})
+          throw new Error(`网络文件地址返回重定向（${response.status}），出于安全考虑不自动跟随，请填写最终地址`)
+        }
+        if (!response.ok) {
+          const detail = maskSecrets(await readLimitedResponse(response, 2048), runCtx.secrets)
+          throw new Error(`读取网络文件失败（状态码 ${response.status}）${detail ? `：${detail.slice(0, 300)}` : ''}`)
+        }
+        buffer = await readLimitedBytes(response, MAX_FILE_NODE_BYTES)
+        appendLog(runCtx, rec, `已保存网络文件到 ${relPath}（${buffer.byteLength} B）`)
+      } else {
+        throw new Error(`不支持的读取来源：${sourceType}`)
+      }
+      await mkdir(dirname(fullPath), { recursive: true })
+      await writeFile(fullPath, buffer)
+      const preview = bufferTextPreview(buffer, runCtx.secrets)
+      return {
+        path: relPath,
+        bytes: buffer.byteLength,
+        ...(preview !== null ? { content: preview } : {}),
+      }
+    }
+    if (def.type === 'cos') {
+      const action = (String(render(params.action ?? 'upload', scope, '操作类型')).trim() || 'upload').toLowerCase()
+      if (!['upload', 'download'].includes(action)) throw new Error(`不支持的 COS 操作类型：${action}`)
+      const region = render(params.region ?? '', scope, '所属地域').trim().toLowerCase()
+      const bucket = render(params.bucket ?? '', scope, '存储桶').trim().toLowerCase()
+      if (!cosSlugPattern.test(region)) throw new Error('请输入有效的 COS 地域标识，例如 ap-guangzhou')
+      if (!cosSlugPattern.test(bucket)) throw new Error('请输入有效的 COS 存储桶名称，例如 examplebucket-1250000000')
+      const secretId = render(params.secretId ?? '', scope, 'SecretId').trim()
+      const secretKey = render(params.secretKey ?? '', scope, 'SecretKey').trim()
+      if (!secretId || !secretKey) throw new Error('请填写 COS SecretId 与 SecretKey')
+      if (!runCtx.secrets.includes(secretId)) runCtx.secrets.push(secretId)
+      if (!runCtx.secrets.includes(secretKey)) runCtx.secrets.push(secretKey)
+      const rawKey = render(params.objectKey ?? '', scope, 'COS 对象路径').trim().replace(/^\/+/u, '')
+      if (!rawKey || /[\r\n\0]/u.test(rawKey) || rawKey.split('/').includes('..')) {
+        throw new Error('请输入有效的 COS 对象路径（不能包含 .. 或换行符）')
+      }
+      const projectDirRaw = render(params.projectDir ?? '', scope, '项目目录').trim() || '.'
+      const projectDir = await resolveNodePath(runCtx, projectDirRaw, '项目目录')
+      const localPathRaw = render(params.localPath ?? '', scope, '项目内文件路径').trim()
+      const { fullPath, relPath } = await resolveSafeProjectFile(projectDir, localPathRaw, '项目内文件路径', {
+        mustExist: action === 'upload',
+      })
+      const host = `${bucket}.cos.${region}.myqcloud.com`
+      const uriPathname = `/${rawKey.split('/').map(cosUrlEncode).join('/')}`
+      const cosUrl = `https://${host}${uriPathname}`
+      await assertPublicHttpUrl(cosUrl, 'COS 地址', {
+        allowedHostPredicate: isCosOfficialHost,
+        allowedHostsMessage: 'COS 地址必须是腾讯云 COS 官方域名（*.cos.<region>.myqcloud.com）',
+        lookupHost: io.lookupHost,
+      })
+      const parseCosError = (rawXml) => {
+        const msg = rawXml.match(/<Message>([\s\S]*?)<\/Message>/iu)?.[1]?.trim()
+        const code = rawXml.match(/<Code>([\s\S]*?)<\/Code>/iu)?.[1]?.trim()
+        if (code || msg) return [code, msg].filter(Boolean).join('：')
+        return rawXml.trim().slice(0, 300)
+      }
+      if (action === 'upload') {
+        const stat = await lstat(fullPath)
+        if (stat.size > MAX_FILE_NODE_BYTES) {
+          throw new Error(`上传文件大小超过上限（${Math.round(MAX_FILE_NODE_BYTES / (1024 * 1024))} MiB）`)
+        }
+        const buffer = await readFile(fullPath)
+        const authorization = cosAuthorization({ method: 'PUT', uriPathname, host, secretId, secretKey })
+        appendLog(runCtx, rec, `上传文件到 COS：${relPath} → cos://${bucket}/${rawKey}（${buffer.byteLength} B）`, {
+          immediate: true,
+        })
+        let response
+        try {
+          response = await fetchImpl(cosUrl, {
+            method: 'PUT',
+            headers: {
+              Authorization: authorization,
+              'Content-Type': 'application/octet-stream',
+            },
+            body: buffer,
+            signal: attemptSignal,
+            redirect: 'manual',
+          })
+        } catch (error) {
+          if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
+          throw new Error(`COS 上传失败：${errorText(error)}`)
+        }
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel?.().catch(() => {})
+          throw new Error(`COS 上传失败（HTTP ${response.status}），不自动跟随重定向`)
+        }
+        if (!response.ok) {
+          const detail = maskSecrets(parseCosError(await readLimitedResponse(response, 4096)), runCtx.secrets)
+          throw new Error(`COS 上传失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`)
+        }
+        void response.body?.cancel?.().catch(() => {})
+        appendLog(runCtx, rec, `COS 上传完成：${cosUrl}`)
+        return { ok: true, action: 'upload', url: cosUrl, objectKey: rawKey, path: relPath, bytes: buffer.byteLength }
+      }
+      const authorization = cosAuthorization({ method: 'GET', uriPathname, host, secretId, secretKey })
+      appendLog(runCtx, rec, `从 COS 下载文件：cos://${bucket}/${rawKey} → ${relPath}`, { immediate: true })
+      let response
+      try {
+        response = await fetchImpl(cosUrl, {
+          method: 'GET',
+          headers: { Authorization: authorization },
+          signal: attemptSignal,
+          redirect: 'manual',
+        })
+      } catch (error) {
+        if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
+        throw new Error(`COS 下载失败：${errorText(error)}`)
+      }
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`COS 下载失败（HTTP ${response.status}），不自动跟随重定向`)
+      }
+      if (!response.ok) {
+        const detail = maskSecrets(parseCosError(await readLimitedResponse(response, 4096)), runCtx.secrets)
+        throw new Error(`COS 下载失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`)
+      }
+      const buffer = await readLimitedBytes(response, MAX_FILE_NODE_BYTES)
+      await mkdir(dirname(fullPath), { recursive: true })
+      await writeFile(fullPath, buffer)
+      appendLog(runCtx, rec, `COS 下载完成：${relPath}（${buffer.byteLength} B）`)
+      return { ok: true, action: 'download', url: cosUrl, objectKey: rawKey, path: relPath, bytes: buffer.byteLength }
+    }
     if (def.type === 'deploy') {
       const env = {
         id: `node:${runCtx.run.pipelineId}:${rec.id}`,
@@ -1067,12 +1381,384 @@ export function startPipelineRuntime(init, io = {}) {
       if (summary) appendLog(runCtx, rec, summary)
       return { ok: true, status: response.status, body: summary }
     }
+    if (def.type === 'wecom') {
+      const webhook = render(params.webhook ?? '', scope, 'Webhook 地址').trim()
+      if (!webhook) throw new Error('请填写企微机器人 Webhook 地址')
+      const parsedWebhook = await assertPublicHttpUrl(webhook, 'Webhook 地址', {
+        allowedHosts: WECOM_WEBHOOK_HOSTS,
+        allowedHostsMessage: 'Webhook 地址必须是企业微信官方 Webhook 地址（qyapi.weixin.qq.com）',
+        lookupHost: io.lookupHost,
+      })
+      if (parsedWebhook.protocol !== 'https:') throw new Error('Webhook 地址必须使用 HTTPS')
+      const msgType = (String(render(params.msgType ?? 'text', scope, '消息类型')).trim() || 'text').toLowerCase()
+      if (!['text', 'markdown'].includes(msgType)) throw new Error(`不支持的消息类型：${msgType}`)
+      const message = render(params.message ?? '', scope, '消息内容').trim()
+      if (!message) throw new Error('消息内容为空')
+      if (!runCtx.secrets.includes(webhook)) runCtx.secrets.push(webhook)
+      const payload =
+        msgType === 'markdown'
+          ? { msgtype: 'markdown', markdown: { content: message } }
+          : { msgtype: 'text', text: { content: message } }
+      appendLog(runCtx, rec, `发送企微机器人消息（${msgType === 'markdown' ? 'Markdown' : '纯文本'}）`, {
+        immediate: true,
+      })
+      let response
+      try {
+        response = await fetchImpl(webhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(payload),
+          signal: attemptSignal,
+          redirect: 'manual',
+        })
+      } catch (error) {
+        if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
+        throw new Error(`发送企微消息失败：${errorText(error)}`)
+      }
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`发送企微消息失败（HTTP ${response.status}），不自动跟随重定向`)
+      }
+      const text = await readLimitedResponse(response, 8192)
+      const maskedResponse = maskSecrets(text, runCtx.secrets)
+      if (!response.ok) {
+        throw new Error(
+          `发送企微消息失败（HTTP ${response.status}）${maskedResponse ? `：${maskedResponse.slice(0, 300)}` : ''}`,
+        )
+      }
+      let data
+      try {
+        data = JSON.parse(text)
+      } catch {
+        throw new Error(`企微返回了无法解析的响应：${maskedResponse.slice(0, 300)}`)
+      }
+      if (data?.errcode !== undefined && Number(data.errcode) !== 0) {
+        const detail = data?.errmsg ?? ''
+        throw new Error(`企微消息发送失败（errcode=${data.errcode}${detail ? `：${detail}` : ''}）`)
+      }
+      const summary = maskedResponse.slice(-2000)
+      if (summary) appendLog(runCtx, rec, summary)
+      return { ok: true, status: response.status, body: summary }
+    }
+    if (def.type === 'dingtalk') {
+      const webhook = render(params.webhook ?? '', scope, 'Webhook 地址').trim()
+      if (!webhook) throw new Error('请填写钉钉机器人 Webhook 地址')
+      const parsedWebhook = await assertPublicHttpUrl(webhook, 'Webhook 地址', {
+        allowedHosts: DINGTALK_WEBHOOK_HOSTS,
+        allowedHostsMessage: 'Webhook 地址必须是钉钉官方 Webhook 地址（oapi.dingtalk.com / api.dingtalk.com）',
+        lookupHost: io.lookupHost,
+      })
+      if (parsedWebhook.protocol !== 'https:') throw new Error('Webhook 地址必须使用 HTTPS')
+      const msgType = (String(render(params.msgType ?? 'text', scope, '消息类型')).trim() || 'text').toLowerCase()
+      if (!['text', 'markdown'].includes(msgType)) throw new Error(`不支持的消息类型：${msgType}`)
+      const message = render(params.message ?? '', scope, '消息内容').trim()
+      if (!message) throw new Error('消息内容为空')
+      const title = render(params.title ?? '', scope, '标题').trim()
+      const signSecret = render(params.signSecret ?? '', scope, '加签密钥').trim()
+      if (!runCtx.secrets.includes(webhook)) runCtx.secrets.push(webhook)
+      if (signSecret && !runCtx.secrets.includes(signSecret)) runCtx.secrets.push(signSecret)
+      const targetUrl = new URL(parsedWebhook.toString())
+      if (signSecret) {
+        const timestamp = String(Date.now())
+        targetUrl.searchParams.set('timestamp', timestamp)
+        targetUrl.searchParams.set('sign', dingtalkSignature(signSecret, timestamp))
+      }
+      const payload =
+        msgType === 'markdown'
+          ? { msgtype: 'markdown', markdown: { title: title || '流水线通知', text: message } }
+          : { msgtype: 'text', text: { content: message } }
+      appendLog(runCtx, rec, `发送钉钉机器人消息（${msgType === 'markdown' ? 'Markdown' : '纯文本'}）`, {
+        immediate: true,
+      })
+      let response
+      try {
+        response = await fetchImpl(targetUrl.toString(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(payload),
+          signal: attemptSignal,
+          redirect: 'manual',
+        })
+      } catch (error) {
+        if (attemptSignal.aborted) throw attemptSignal.reason ?? new Error('已取消')
+        throw new Error(`发送钉钉消息失败：${errorText(error)}`)
+      }
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`发送钉钉消息失败（HTTP ${response.status}），不自动跟随重定向`)
+      }
+      const text = await readLimitedResponse(response, 8192)
+      const maskedResponse = maskSecrets(text, runCtx.secrets)
+      if (!response.ok) {
+        throw new Error(
+          `发送钉钉消息失败（HTTP ${response.status}）${maskedResponse ? `：${maskedResponse.slice(0, 300)}` : ''}`,
+        )
+      }
+      let data
+      try {
+        data = JSON.parse(text)
+      } catch {
+        throw new Error(`钉钉返回了无法解析的响应：${maskedResponse.slice(0, 300)}`)
+      }
+      if (data?.errcode !== undefined && Number(data.errcode) !== 0) {
+        const detail = data?.errmsg ?? ''
+        throw new Error(`钉钉消息发送失败（errcode=${data.errcode}${detail ? `：${detail}` : ''}）`)
+      }
+      const summary = maskedResponse.slice(-2000)
+      if (summary) appendLog(runCtx, rec, summary)
+      return { ok: true, status: response.status, body: summary }
+    }
     throw new Error(`不支持的节点类型：${def.type}`)
   }
 
   async function runLocalShell(runCtx, rec, script, shell, cwd, signal) {
     const command = shell ?? 'auto'
     return executeLocalScript({ runCtx, rec, script, shell: command, cwd, signal, timeoutMs: 0 })
+  }
+
+  async function deliverNotificationChannel(runCtx, channel, formatted) {
+    const timeoutMs = Number.isInteger(io.notificationTimeoutMs) && io.notificationTimeoutMs > 0 ? io.notificationTimeoutMs : 10_000
+    const notifySignal = AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+    const type = channel.type
+    const webhook = String(channel.webhook ?? '').trim()
+    if (!webhook) throw new Error('未配置 Webhook 地址')
+
+    if (type === 'wecom') {
+      const parsed = await assertPublicHttpUrl(webhook, '企微机器人 Webhook 地址', {
+        allowedHosts: WECOM_WEBHOOK_HOSTS,
+        allowedHostsMessage: 'Webhook 地址必须是企业微信官方 Webhook 地址（qyapi.weixin.qq.com）',
+        lookupHost: io.lookupHost,
+      })
+      if (parsed.protocol !== 'https:') throw new Error('企微机器人 Webhook 必须使用 HTTPS')
+      const response = await fetchImpl(parsed.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ msgtype: 'markdown', markdown: { content: formatted.markdown } }),
+        signal: notifySignal,
+        redirect: 'manual',
+      })
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`HTTP ${response.status} 重定向已拒绝`)
+      }
+      const text = await readLimitedResponse(response, 8192)
+      const masked = maskSecrets(text, runCtx.secrets)
+      if (!response.ok) throw new Error(`HTTP ${response.status}${masked ? `：${masked.slice(0, 200)}` : ''}`)
+      const data = JSON.parse(text)
+      if (data?.errcode !== undefined && Number(data.errcode) !== 0) {
+        throw new Error(`errcode=${data.errcode}${data.errmsg ? `：${data.errmsg}` : ''}`)
+      }
+      return
+    }
+
+    if (type === 'dingtalk') {
+      const parsed = await assertPublicHttpUrl(webhook, '钉钉机器人 Webhook 地址', {
+        allowedHosts: DINGTALK_WEBHOOK_HOSTS,
+        allowedHostsMessage: 'Webhook 地址必须是钉钉官方 Webhook 地址（oapi.dingtalk.com / api.dingtalk.com）',
+        lookupHost: io.lookupHost,
+      })
+      if (parsed.protocol !== 'https:') throw new Error('钉钉机器人 Webhook 必须使用 HTTPS')
+      const targetUrl = new URL(parsed.toString())
+      if (channel.signSecret) {
+        const timestamp = String(Date.now())
+        targetUrl.searchParams.set('timestamp', timestamp)
+        targetUrl.searchParams.set('sign', dingtalkSignature(channel.signSecret, timestamp))
+      }
+      const response = await fetchImpl(targetUrl.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          msgtype: 'markdown',
+          markdown: { title: formatted.title, text: formatted.markdown },
+        }),
+        signal: notifySignal,
+        redirect: 'manual',
+      })
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`HTTP ${response.status} 重定向已拒绝`)
+      }
+      const text = await readLimitedResponse(response, 8192)
+      const masked = maskSecrets(text, runCtx.secrets)
+      if (!response.ok) throw new Error(`HTTP ${response.status}${masked ? `：${masked.slice(0, 200)}` : ''}`)
+      const data = JSON.parse(text)
+      if (data?.errcode !== undefined && Number(data.errcode) !== 0) {
+        throw new Error(`errcode=${data.errcode}${data.errmsg ? `：${data.errmsg}` : ''}`)
+      }
+      return
+    }
+
+    if (type === 'feishu') {
+      const parsed = await assertPublicHttpUrl(webhook, '飞书机器人 Webhook 地址', {
+        allowedHosts: FEISHU_WEBHOOK_HOSTS,
+        lookupHost: io.lookupHost,
+      })
+      if (parsed.protocol !== 'https:') throw new Error('飞书机器人 Webhook 必须使用 HTTPS')
+      const payload = {
+        msg_type: 'post',
+        content: {
+          post: {
+            zh_cn: {
+              title: formatted.title,
+              content: (formatted.lines ?? []).map((line) => [{ tag: 'text', text: line }]),
+            },
+          },
+        },
+      }
+      if (channel.signSecret) {
+        const timestamp = String(Math.floor(Date.now() / 1000))
+        payload.timestamp = timestamp
+        payload.sign = feishuSignature(channel.signSecret, timestamp)
+      }
+      const response = await fetchImpl(parsed.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(payload),
+        signal: notifySignal,
+        redirect: 'manual',
+      })
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`HTTP ${response.status} 重定向已拒绝`)
+      }
+      const text = await readLimitedResponse(response, 8192)
+      const masked = maskSecrets(text, runCtx.secrets)
+      if (!response.ok) throw new Error(`HTTP ${response.status}${masked ? `：${masked.slice(0, 200)}` : ''}`)
+      const data = JSON.parse(text)
+      const code = data?.code ?? data?.StatusCode
+      if (code !== undefined && Number(code) !== 0) {
+        const detail = data?.msg ?? data?.StatusMessage ?? ''
+        throw new Error(`code=${code}${detail ? `：${detail}` : ''}`)
+      }
+      return
+    }
+
+    if (type === 'webhook') {
+      const parsed = await assertPublicHttpUrl(webhook, '自定义 Webhook 地址', { lookupHost: io.lookupHost })
+      const headers = { 'Content-Type': 'application/json; charset=utf-8' }
+      if (channel.secretToken) headers['X-Cicd-Token'] = channel.secretToken
+      const payload = {
+        event: formatted.event,
+        title: formatted.title,
+        status: formatted.statusText,
+        body: formatted.body,
+        text: formatted.text,
+        markdown: formatted.markdown,
+        pipeline: {
+          id: runCtx.run.pipelineId,
+          name: runCtx.run.pipelineName,
+        },
+        run: {
+          id: runCtx.run.id,
+          state: runCtx.run.state,
+          startedAt: runCtx.run.startedAt,
+          ...(runCtx.run.finishedAt ? { finishedAt: runCtx.run.finishedAt } : {}),
+          ...(runCtx.run.durationMs !== undefined ? { durationMs: runCtx.run.durationMs } : {}),
+          ...(runCtx.run.error ? { error: maskSecrets(runCtx.run.error, runCtx.secrets) } : {}),
+        },
+        sentAt: new Date().toISOString(),
+      }
+      const response = await fetchImpl(parsed.toString(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: notifySignal,
+        redirect: 'manual',
+      })
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel?.().catch(() => {})
+        throw new Error(`HTTP ${response.status} 重定向已拒绝`)
+      }
+      const text = await readLimitedResponse(response, 8192)
+      const masked = maskSecrets(text, runCtx.secrets)
+      if (!response.ok) throw new Error(`HTTP ${response.status}${masked ? `：${masked.slice(0, 200)}` : ''}`)
+      return
+    }
+
+    throw new Error(`不支持的通知渠道类型：${type}`)
+  }
+
+  function dispatchLifecycleNotification(runCtx, eventKey, extra = {}) {
+    const notifications = runCtx.compiled?.pipeline?.notifications
+    const eventCfg = notifications?.events?.[eventKey]
+    if (!eventCfg?.enabled || !Array.isArray(eventCfg.channelIds) || !eventCfg.channelIds.length) return
+    const targets = eventCfg.channelIds.map((id) => runCtx.notificationChannels.get(id)).filter(Boolean)
+    if (!targets.length) return
+
+    const nodes = runCtx.run.nodes ?? []
+    const succeededNodes = nodes.filter((node) => node.state === 'succeeded').length
+    const failedNodes = nodes.filter((node) => node.state === 'failed' && !node.tolerated).length
+    const skippedNodes = nodes.filter((node) => node.state === 'skipped').length
+    const completedNodes = succeededNodes + skippedNodes
+    const nowIso = new Date().toISOString()
+    const elapsedMs =
+      runCtx.run.durationMs !== undefined
+        ? runCtx.run.durationMs
+        : Math.max(0, Date.now() - Date.parse(runCtx.run.startedAt))
+
+    const rawFormatted = buildNotificationMessage(
+      eventKey,
+      {
+        pipelineName: runCtx.run.pipelineName,
+        runId: runCtx.run.id,
+        stageCount: runCtx.compiled.pipeline.stages.length,
+        totalNodes: nodes.length,
+        succeededNodes,
+        failedNodes,
+        skippedNodes,
+        completedNodes,
+        durationMs: elapsedMs,
+        timestamp: runCtx.run.finishedAt || nowIso,
+        error: runCtx.run.error ? maskSecrets(runCtx.run.error, runCtx.secrets) : '',
+        vars: runCtx.safeNotifyVars,
+        ...extra,
+      },
+      eventCfg,
+    )
+    const formatted = {
+      ...rawFormatted,
+      title: maskSecrets(rawFormatted.title, runCtx.secrets),
+      body: maskSecrets(rawFormatted.body, runCtx.secrets),
+      lines: (rawFormatted.lines ?? []).map((line) => maskSecrets(line, runCtx.secrets)),
+      text: maskSecrets(rawFormatted.text, runCtx.secrets),
+      markdown: maskSecrets(rawFormatted.markdown, runCtx.secrets),
+    }
+
+    const job = (async () => {
+      await Promise.all(
+        targets.map(async (channel) => {
+          const sentAt = new Date().toISOString()
+          let ok = true
+          let errMsg
+          try {
+            await deliverNotificationChannel(runCtx, channel, formatted)
+          } catch (error) {
+            ok = false
+            errMsg = maskSecrets(errorText(error), runCtx.secrets).slice(0, 300)
+          }
+          if (!Array.isArray(runCtx.run.notifications)) runCtx.run.notifications = []
+          if (runCtx.run.notifications.length < 60) {
+            runCtx.run.notifications.push({
+              id: randomUUID(),
+              event: eventKey,
+              title: formatted.title,
+              ...(extra.detail ? { detail: String(extra.detail).slice(0, 200) } : {}),
+              channelId: channel.id,
+              channelName: channel.name,
+              channelType: channel.type,
+              channelLabel: NOTIFICATION_CHANNEL_DEFINITIONS[channel.type]?.label ?? channel.type,
+              ok,
+              sentAt,
+              ...(errMsg ? { error: errMsg } : {}),
+            })
+            persistRun(store, runCtx.run)
+          }
+        }),
+      )
+    })()
+
+    runCtx.pendingNotifications.add(job)
+    void job.finally(() => runCtx.pendingNotifications.delete(job))
   }
 
   function requestApproval(runCtx, rec, def, scope, signal) {
@@ -1093,6 +1779,10 @@ export function startPipelineRuntime(init, io = {}) {
     rec.approvalId = approvalId
     refreshRunState(runCtx, true)
     persistRun(store, runCtx.run)
+    dispatchLifecycleNotification(runCtx, 'running', {
+      waitingApproval: true,
+      detail: `节点「${rec.name}」等待人工审批：${maskSecrets(message, runCtx.secrets).slice(0, 120)}`,
+    })
     const key = `${runCtx.run.id}:${approvalId}`
     return new Promise((resolveApproval, rejectApproval) => {
       let settled = false
@@ -1169,6 +1859,13 @@ export function startPipelineRuntime(init, io = {}) {
     rec.state = 'running'
     rec.attempts = rec.attempts ?? 0
     persistRun(store, runCtx.run)
+    if (!runCtx.notifiedStages.has(def.stageIndex)) {
+      runCtx.notifiedStages.add(def.stageIndex)
+      const stageTotal = Math.max(1, runCtx.compiled.pipeline.stages.length)
+      dispatchLifecycleNotification(runCtx, 'running', {
+        detail: `进入阶段 ${def.stageIndex + 1}/${stageTotal}「${def.stageName}」`,
+      })
+    }
     let lastError
     for (let attempt = 1; attempt <= def.retry.maxAttempts; attempt += 1) {
       rec.attempts += 1
@@ -1382,6 +2079,8 @@ export function startPipelineRuntime(init, io = {}) {
       }
     }
 
+    dispatchLifecycleNotification(runCtx, 'started')
+
     try {
       await prepareWorkspace(runCtx, compiled, runCtx.signal)
     } catch (error) {
@@ -1395,7 +2094,12 @@ export function startPipelineRuntime(init, io = {}) {
         if (rec.state === 'pending') skipNode(runCtx, rec, 'source', '代码来源准备失败')
       }
       runCtx.run.finishedAt = new Date().toISOString()
+      runCtx.run.durationMs = Math.max(0, Date.parse(runCtx.run.finishedAt) - Date.parse(runCtx.run.startedAt))
       persistRun(store, runCtx.run)
+      if (runCtx.run.state === 'failed') {
+        dispatchLifecycleNotification(runCtx, 'failed')
+      }
+      await Promise.allSettled([...runCtx.pendingNotifications])
       return
     }
 
@@ -1418,6 +2122,12 @@ export function startPipelineRuntime(init, io = {}) {
       }
     }
     finalizeRun(runCtx)
+    if (run.state === 'succeeded') {
+      dispatchLifecycleNotification(runCtx, 'succeeded')
+    } else if (run.state === 'failed') {
+      dispatchLifecycleNotification(runCtx, 'failed')
+    }
+    await Promise.allSettled([...runCtx.pendingNotifications])
   }
 
   function startRun(pipelineId, variables = {}) {
@@ -1425,7 +2135,8 @@ export function startPipelineRuntime(init, io = {}) {
     if (!pipeline) throw new Error('流水线不存在或已被删除')
     const runners = readRunners(store)
     const environments = readEnvironments(store)
-    const compiled = compilePipeline(pipeline, { runners, environments })
+    const notificationChannels = readNotificationChannels(store)
+    const compiled = compilePipeline(pipeline, { runners, environments, notificationChannels })
     if (compiled.errors.length) throw new Error(compiled.errors[0].message)
 
     const provided = variables && typeof variables === 'object' && !Array.isArray(variables) ? variables : {}
@@ -1436,6 +2147,7 @@ export function startPipelineRuntime(init, io = {}) {
       if (value !== undefined && value !== null && typeof value === 'object') throw new Error(`变量 ${key} 的值必须是字符串`)
     }
     const runtimeVars = {}
+    const safeNotifyVars = {}
     const storedVariables = []
     const secrets = []
     for (const variable of compiled.pipeline.variables) {
@@ -1450,8 +2162,14 @@ export function startPipelineRuntime(init, io = {}) {
           ? String(rawProvided)
           : String(variable.value ?? '')
       runtimeVars[variable.name] = value
+      safeNotifyVars[variable.name] = variable.secret ? '***' : value
       storedVariables.push({ name: variable.name, secret: Boolean(variable.secret), value: variable.secret ? '***' : value })
       if (variable.secret && value) secrets.push(value)
+    }
+    for (const channel of notificationChannels) {
+      if (channel.webhook && !secrets.includes(channel.webhook)) secrets.push(channel.webhook)
+      if (channel.signSecret && !secrets.includes(channel.signSecret)) secrets.push(channel.signSecret)
+      if (channel.secretToken && !secrets.includes(channel.secretToken)) secrets.push(channel.secretToken)
     }
 
     const now = new Date().toISOString()
@@ -1482,6 +2200,7 @@ export function startPipelineRuntime(init, io = {}) {
         outputs: {},
       })),
       approvals: [],
+      notifications: [],
     }
     registerRun(store, run)
 
@@ -1514,12 +2233,16 @@ export function startPipelineRuntime(init, io = {}) {
           controller: task.controller,
           secrets,
           vars: runtimeVars,
+          safeNotifyVars,
           localRoot,
           workspace: join(localRoot, 'workspace'),
           tools,
           runners: new Map(runners.map((runner) => [runner.id, runner])),
           environments: new Map(environments.map((env) => [env.id, env])),
+          notificationChannels: new Map(notificationChannels.map((ch) => [ch.id, ch])),
           runnerLocks: new Map(),
+          notifiedStages: new Set(),
+          pendingNotifications: new Set(),
           lastPersist: 0,
           persistTimer: null,
           finished: false,
@@ -1622,6 +2345,7 @@ export function startPipelineRuntime(init, io = {}) {
       listRunIds: () => listRunIds(store),
       readRunners: () => readRunners(store),
       readEnvironments: () => readEnvironments(store),
+      readNotificationChannels: () => readNotificationChannels(store),
     },
     activeEnvironmentIds() {
       const ids = new Set()

@@ -1,6 +1,6 @@
 {
   "name": "@zhifangcloud/agh-cicd-plugin",
-  "version": "1.0.29",
+  "version": "1.0.32",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -739,6 +739,69 @@
               },
               "timeoutMs": 30000,
               "maxResultBytes": 131072
+            },
+            {
+              "name": "cicd.notificationChannel.save",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "channel": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": false,
+                "isOpenWorld": false,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "cicd.notificationChannel.delete",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": false,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
             }
           ],
           "managedServices": [

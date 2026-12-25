@@ -35,7 +35,9 @@
       "cicd.deployment.logs",
       "cicd.deployment.history",
       "cicd.deployment.rollback",
-      "cicd.deployment.health"
+      "cicd.deployment.health",
+      "cicd.notificationChannel.save",
+      "cicd.notificationChannel.delete"
     ],
     "publicConfig": {
       "label": "CI/CD"

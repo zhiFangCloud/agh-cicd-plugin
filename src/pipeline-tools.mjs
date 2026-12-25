@@ -27,8 +27,8 @@ function resolvePipeline(data, { pipelineId, name }) {
   return matches[0]
 }
 
-// 免审批的运行状态接口只返回安全摘要；节点原始 stdout/body 等完整输出统一走需审批的 cicd_run_logs。
-const BRIEF_OUTPUT_KEYS = ['image', 'url', 'host', 'port', 'container', 'status', 'ok']
+// 免审批的运行状态接口只返回安全摘要；节点原始 stdout/body/content 等完整输出统一走需审批的 cicd_run_logs。
+const BRIEF_OUTPUT_KEYS = ['image', 'url', 'host', 'port', 'container', 'status', 'ok', 'path', 'bytes', 'objectKey', 'action']
 function briefOutputs(outputs) {
   if (!outputs || typeof outputs !== 'object') return undefined
   const picked = {}
@@ -66,6 +66,18 @@ function runBrief(run) {
       message: approval.message,
       status: approval.status,
     })),
+    ...(Array.isArray(run.notifications) &&
+      run.notifications.length > 0 && {
+        notifications: run.notifications.map((item) => ({
+          event: item.event,
+          channelName: item.channelName,
+          channelType: item.channelType,
+          ok: item.ok,
+          sentAt: item.sentAt,
+          ...(item.detail !== undefined && { detail: item.detail }),
+          ...(item.error !== undefined && { error: item.error }),
+        })),
+      }),
   }
 }
 
@@ -176,6 +188,7 @@ export function registerPipelineTools(tools, api) {
           const existing = typeof pipeline?.id === 'string' && pipeline.id ? data.getPipeline(pipeline.id) : null
           const compiled = compilePipeline(restorePipelineSecrets(pipeline, existing), {
             runners: data.readRunners(),
+            notificationChannels: data.readNotificationChannels(),
           })
           const text = compiled.errors.length
             ? compiled.errors.map((item) => `${item.path ? `${item.path}: ` : ''}${item.message}`).join('\n')

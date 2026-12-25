@@ -13,6 +13,20 @@ import {
 } from '@agnes/web-ui'
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NODE_DEFINITIONS, NODE_GROUPS, NODE_TYPES } from '../node-catalog.mjs'
+import {
+  DEFAULT_NOTIFICATION_TEMPLATES,
+  MAX_GLOBAL_NOTIFICATION_CHANNELS,
+  NOTIFICATION_CHANNEL_DEFINITIONS,
+  NOTIFICATION_CHANNEL_TYPES,
+  NOTIFICATION_EVENTS,
+  NOTIFICATION_EVENT_KEYS,
+  NOTIFICATION_TEMPLATE_VARIABLES,
+  blankNotifications,
+  buildNotificationMessage,
+  countEnabledNotificationEvents,
+  isEventTemplateCustomized,
+  normalizeNotifications,
+} from '../pipeline-notifications.mjs'
 import { layoutRunGraph, runGraphEdgeAnimated } from '../run-graph-layout.mjs'
 
 const h = React.createElement
@@ -63,15 +77,21 @@ const APPROVAL_LABEL = {
   timeout: '已超时',
   cancelled: '已取消',
 }
+const NOTIFICATION_EVENT_LABEL = Object.fromEntries(NOTIFICATION_EVENTS.map((item) => [item.key, item.label]))
 const NODE_TYPE_LABEL = Object.fromEntries(NODE_TYPES.map((type) => [type, NODE_DEFINITIONS[type].label]))
 const NODE_TYPE_ACCENT = {
   script: 'var(--pl-type-script)',
   runner: 'var(--pl-type-runner)',
   docker: 'var(--pl-type-docker)',
+  file_write: 'var(--pl-type-file-write)',
+  file_read: 'var(--pl-type-file-read)',
+  cos: 'var(--pl-type-cos)',
   deploy: 'var(--pl-type-deploy)',
   approval: 'var(--pl-type-approval)',
   http: 'var(--pl-type-http)',
   feishu: 'var(--pl-type-feishu)',
+  wecom: 'var(--pl-type-wecom)',
+  dingtalk: 'var(--pl-type-dingtalk)',
 }
 const RUN_TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'unknown'])
 const isRunActive = (state) => !state || !RUN_TERMINAL_STATES.has(state)
@@ -129,8 +149,18 @@ function Btn({ children, onClick, disabled, appearance = 'secondary', icon, titl
   )
 }
 
-function Input({ label, value, onChange, placeholder, type = 'text', disabled, ariaLabel, fieldClassName = 'pl-field-wide' }) {
-  return h(Field, { label, className: fieldClassName }, h(SettingsInput, {
+function Input({
+  label,
+  value,
+  onChange,
+  placeholder,
+  type = 'text',
+  disabled,
+  ariaLabel,
+  hint,
+  fieldClassName = 'pl-field-wide',
+}) {
+  return h(Field, { label, hint, className: fieldClassName }, h(SettingsInput, {
     'aria-label': ariaLabel ?? label,
     surface: 'surface',
     type,
@@ -156,8 +186,8 @@ function Area({ label, value, onChange, rows = 4, placeholder, hint }) {
   )
 }
 
-function SelectBox({ label, value, options, onChange, disabled, ariaLabel, fieldClassName = 'pl-field-wide' }) {
-  return h(Field, { label, className: fieldClassName }, h(Select, {
+function SelectBox({ label, value, options, onChange, disabled, ariaLabel, hint, fieldClassName = 'pl-field-wide' }) {
+  return h(Field, { label, hint, className: fieldClassName }, h(Select, {
     'aria-label': ariaLabel ?? label,
     value: value === '' || value === undefined ? undefined : value,
     placeholder: '请选择',
@@ -308,7 +338,596 @@ function blankPipeline() {
     maxParallelNodes: 4,
     variables: [],
     stages: [],
+    notifications: blankNotifications(),
   }
+}
+
+function uniqueNotificationChannelName(channels, type) {
+  const base = NOTIFICATION_CHANNEL_DEFINITIONS[type]?.label ?? '通知渠道'
+  const names = new Set((channels ?? []).map((item) => String(item.name ?? '').trim()))
+  if (!names.has(base)) return base
+  for (let index = 2; ; index += 1) {
+    const candidate = `${base} ${index}`
+    if (!names.has(candidate)) return candidate
+  }
+}
+
+function NotificationChannelForm({ services, channel, existingChannels = [], onClose, onSaved, askConfirm }) {
+  const editing = Boolean(channel?.id)
+  const [form, setForm] = useState(() => {
+    const initialType = channel?.type ?? 'wecom'
+    return {
+      type: initialType,
+      name: channel?.name ?? uniqueNotificationChannelName(existingChannels, initialType),
+      webhook: channel?.webhook ?? '',
+      signSecret: channel?.signSecret ?? '',
+      secretToken: channel?.secretToken ?? '',
+    }
+  })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const def = NOTIFICATION_CHANNEL_DEFINITIONS[form.type] ?? NOTIFICATION_CHANNEL_DEFINITIONS.wecom
+  const patch = (partial) => setForm((prev) => ({ ...prev, ...partial }))
+
+  const changeType = (nextType) => {
+    setForm((prev) => {
+      const prevDef = NOTIFICATION_CHANNEL_DEFINITIONS[prev.type]
+      const autoName =
+        !editing && (!prev.name || prev.name.startsWith(prevDef?.label ?? ''))
+          ? uniqueNotificationChannelName(existingChannels, nextType)
+          : prev.name
+      const sameAsOriginal = editing && channel?.type === nextType
+      return {
+        type: nextType,
+        name: autoName,
+        webhook: sameAsOriginal ? (channel?.webhook ?? '') : prev.webhook === '••••••••' ? '' : prev.webhook,
+        signSecret: sameAsOriginal ? (channel?.signSecret ?? '') : '',
+        secretToken: sameAsOriginal ? (channel?.secretToken ?? '') : '',
+      }
+    })
+  }
+
+  async function save() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const payload = {
+        ...(editing && { id: channel.id }),
+        name: form.name.trim(),
+        type: form.type,
+        webhook: form.webhook.trim(),
+        ...(def.hasSignSecret && { signSecret: form.signSecret.trim() }),
+        ...(def.hasSecretToken && { secretToken: form.secretToken.trim() }),
+      }
+      const out = await mutateService(services, 'notificationChannel.save', { channel: payload })
+      await onSaved(out.channel)
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return h(
+    'div',
+    { className: 'pl-list' },
+    error && h(Banner, { tone: 'error' }, error),
+    h(
+      'div',
+      { className: 'pl-grid' },
+      h(SelectBox, {
+        label: '渠道类型',
+        fieldClassName: '',
+        value: form.type,
+        options: NOTIFICATION_CHANNEL_TYPES.map((type) => ({
+          value: type,
+          label: NOTIFICATION_CHANNEL_DEFINITIONS[type].label,
+        })),
+        onChange: changeType,
+      }),
+      h(Input, {
+        label: '渠道名称',
+        fieldClassName: '',
+        value: form.name,
+        placeholder: `例如：研发${def.label}`,
+        onChange: (value) => patch({ name: value }),
+      }),
+      h(Input, {
+        label: 'Webhook 地址',
+        fieldClassName: 'pl-field-wide',
+        value: form.webhook,
+        placeholder: def.placeholder,
+        hint: editing
+          ? `${def.hint}；已保存的地址脱敏显示为 ••••••••，未改动时自动沿用`
+          : def.hint,
+        onChange: (value) => patch({ webhook: value }),
+      }),
+      def.hasSignSecret &&
+        h(Input, {
+          label: def.signLabel,
+          fieldClassName: 'pl-field-wide',
+          type: 'password',
+          value: form.signSecret,
+          placeholder: def.signPlaceholder,
+          hint: editing ? `${def.signHint}；留空或保持不变沿用已保存密钥` : def.signHint,
+          onChange: (value) => patch({ signSecret: value }),
+        }),
+      def.hasSecretToken &&
+        h(Input, {
+          label: def.tokenLabel,
+          fieldClassName: 'pl-field-wide',
+          type: 'password',
+          value: form.secretToken,
+          placeholder: def.tokenPlaceholder,
+          hint: editing ? `${def.tokenHint}；留空或保持不变沿用已保存令牌` : def.tokenHint,
+          onChange: (value) => patch({ secretToken: value }),
+        }),
+    ),
+    h(
+      'div',
+      { className: 'pl-row pl-modal-actions pl-modal-actions-split' },
+      h('span', { className: 'pl-muted' }, '保存在 CI/CD 插件全局配置中，插件内所有流水线均可直接勾选引用。'),
+      h(
+        'div',
+        { className: 'pl-row' },
+        editing &&
+          askConfirm &&
+          h(
+            Btn,
+            {
+              appearance: 'ghost',
+              icon: 'trash-2',
+              disabled: busy,
+              onClick: () =>
+                askConfirm({
+                  title: '删除通知渠道',
+                  destructive: true,
+                  confirmLabel: '删除',
+                  message: `确定删除通知渠道「${channel.name}」吗？若已被流水线引用将拒绝删除。`,
+                  action: () => mutateService(services, 'notificationChannel.delete', { id: channel.id }),
+                  after: onClose,
+                }),
+            },
+            '删除',
+          ),
+        h(Btn, { appearance: 'ghost', onClick: onClose, disabled: busy }, '取消'),
+        h(Btn, { appearance: 'primary', icon: 'check', onClick: save, disabled: busy }, '保存渠道'),
+      ),
+    ),
+  )
+}
+
+function PipelineNotificationsPane({ draft, snapshot, services, refreshState, onEdit, onOpenGlobalConfig }) {
+  const [activeEvent, setActiveEvent] = useState('started')
+  const [quickModal, setQuickModal] = useState(null)
+  const notifications = useMemo(() => normalizeNotifications(draft.notifications), [draft.notifications])
+  const globalChannels = snapshot?.notificationChannels ?? []
+  const events = notifications.events
+  const activeCfg = events[activeEvent] ?? events.started
+  const activeEventMeta = NOTIFICATION_EVENTS.find((item) => item.key === activeEvent) ?? NOTIFICATION_EVENTS[0]
+  const enabledCount = countEnabledNotificationEvents(notifications)
+  const customized = isEventTemplateCustomized(activeEvent, activeCfg)
+  const stageCount = Math.max(1, (draft.stages ?? []).length)
+  const nodeCount = Math.max(
+    1,
+    (draft.stages ?? []).reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0),
+  )
+
+  const sampleVars = useMemo(() => {
+    const out = {}
+    for (const item of draft.variables ?? []) {
+      if (!item?.name) continue
+      out[item.name] = item.secret ? '***' : (item.value || `<${item.name}>`)
+    }
+    return out
+  }, [draft.variables])
+
+  const previewMessage = useMemo(
+    () =>
+      buildNotificationMessage(
+        activeEvent,
+        {
+          pipelineName: draft.name?.trim() || '示例服务构建与发布',
+          runId: '9f8e7d6c-5b4a',
+          stageCount,
+          totalNodes: nodeCount,
+          succeededNodes: activeEvent === 'failed' ? Math.max(0, nodeCount - 1) : nodeCount,
+          failedNodes: 1,
+          completedNodes: Math.min(nodeCount, Math.max(1, Math.floor(nodeCount / 2))),
+          durationMs: 18_600,
+          detail: `进入阶段 1/${stageCount}「${draft.stages?.[0]?.name || '构建'}」`,
+          error: '节点「构建镜像」失败：命令退出码 1',
+          vars: sampleVars,
+        },
+        activeCfg,
+      ),
+    [activeEvent, activeCfg, draft.name, draft.stages, stageCount, nodeCount, sampleVars],
+  )
+
+  const updateNotifications = (updater) => {
+    onEdit((current) => {
+      const base = normalizeNotifications(current.notifications)
+      return { ...current, notifications: updater(base) }
+    })
+  }
+
+  const updateEventConfig = (eventKey, patch) => {
+    updateNotifications((base) => ({
+      ...base,
+      events: {
+        ...base.events,
+        [eventKey]: { ...base.events[eventKey], ...patch },
+      },
+    }))
+  }
+
+  const toggleEventEnabled = (eventKey, checked) => {
+    setActiveEvent(eventKey)
+    if (checked && globalChannels.length === 0) {
+      updateEventConfig(eventKey, { enabled: true })
+      setQuickModal({ bindEventKey: eventKey })
+      return
+    }
+    updateNotifications((base) => {
+      const cur = base.events[eventKey]
+      const validIds = cur.channelIds.filter((id) => globalChannels.some((ch) => ch.id === id))
+      const defaultIds =
+        checked && validIds.length === 0 && globalChannels.length > 0 ? [globalChannels[0].id] : validIds
+      return {
+        ...base,
+        events: {
+          ...base.events,
+          [eventKey]: { ...cur, enabled: Boolean(checked), channelIds: defaultIds },
+        },
+      }
+    })
+  }
+
+  const toggleEventChannel = (eventKey, channelId) => {
+    updateNotifications((base) => {
+      const cur = base.events[eventKey]
+      const exists = cur.channelIds.includes(channelId)
+      const nextIds = exists ? cur.channelIds.filter((id) => id !== channelId) : [...cur.channelIds, channelId]
+      return {
+        ...base,
+        events: {
+          ...base.events,
+          [eventKey]: { ...cur, channelIds: nextIds },
+        },
+      }
+    })
+  }
+
+  const resetTemplateToDefault = (eventKey) => {
+    const defaults = DEFAULT_NOTIFICATION_TEMPLATES[eventKey] ?? DEFAULT_NOTIFICATION_TEMPLATES.started
+    updateEventConfig(eventKey, { title: defaults.title, template: defaults.template })
+  }
+
+  const insertVariableToken = (token) => {
+    const current = activeCfg.template ?? ''
+    const sep = current && !current.endsWith('\n') && !current.endsWith(' ') ? ' ' : ''
+    updateEventConfig(activeEvent, { template: `${current}${sep}${token}` })
+  }
+
+  const pipelineVarTokens = (draft.variables ?? [])
+    .map((item) => item?.name?.trim())
+    .filter(Boolean)
+    .map((name) => ({ token: `{{vars.${name}}}`, label: `变量 ${name}` }))
+
+  return h(
+    'div',
+    { className: 'pl-tab-pane pl-notify-layout', 'data-testid': 'cicd-notifications-pane' },
+    h(
+      'div',
+      { className: 'pl-notify-main' },
+      h(
+        'section',
+        { className: 'pl-card pl-notify-section', 'aria-label': '触发事件与通知渠道引用' },
+        h(
+          'div',
+          { className: 'pl-row pl-row-between pl-notify-head' },
+          h(
+            'div',
+            null,
+            h('h3', { className: 'pl-section-title' }, '触发时机与渠道引用'),
+            h(
+              'p',
+              { className: 'pl-muted' },
+              '选择流水线开始、运行、成功、失败是否发送通知，并引用插件「配置」页中的通知渠道。',
+            ),
+          ),
+          h(
+            'div',
+            { className: 'pl-row pl-notify-head-actions' },
+            h(
+              Tag,
+              { tone: enabledCount > 0 ? 'info' : 'warn' },
+              enabledCount > 0 ? `已启用 ${enabledCount} / 4 项` : '全部关闭',
+            ),
+            h(
+              Btn,
+              {
+                appearance: 'secondary',
+                icon: 'plus',
+                disabled: globalChannels.length >= MAX_GLOBAL_NOTIFICATION_CHANNELS,
+                onClick: () => setQuickModal({ bindEventKey: null }),
+              },
+              '新建通知渠道',
+            ),
+            onOpenGlobalConfig &&
+              h(
+                Btn,
+                {
+                  appearance: 'ghost',
+                  icon: 'settings',
+                  onClick: onOpenGlobalConfig,
+                },
+                `前往配置管理（${globalChannels.length}）`,
+              ),
+          ),
+        ),
+        globalChannels.length === 0 &&
+          h(
+            'div',
+            { className: 'pl-notify-empty' },
+            h(
+              'p',
+              { className: 'pl-muted' },
+              '插件尚未配置通知渠道。可点击右上角「新建通知渠道」直接创建，或在插件顶部「配置」页统一维护。',
+            ),
+          ),
+        h(
+          'div',
+          { className: 'pl-notify-events' },
+          NOTIFICATION_EVENTS.map((eventItem) => {
+            const cfg = events[eventItem.key]
+            const validSelectedIds = cfg.channelIds.filter((id) => globalChannels.some((ch) => ch.id === id))
+            const missingChannel = cfg.enabled && validSelectedIds.length === 0
+            const eventCustomized = isEventTemplateCustomized(eventItem.key, cfg)
+            return h(
+              'div',
+              {
+                key: eventItem.key,
+                className: 'pl-notify-event-card',
+                'data-enabled': cfg.enabled ? 'true' : undefined,
+                'data-tone': eventItem.tone,
+                'data-testid': `cicd-notify-event-${eventItem.key}`,
+              },
+              h(
+                'div',
+                { className: 'pl-notify-event-top' },
+                h(
+                  'div',
+                  { className: 'pl-notify-event-info' },
+                  h(
+                    'span',
+                    { className: 'pl-notify-event-icon', 'data-tone': eventItem.tone, 'aria-hidden': 'true' },
+                    h(Icon, { name: eventItem.icon, size: 16 }),
+                  ),
+                  h(
+                    'div',
+                    { className: 'pl-notify-event-copy' },
+                    h(
+                      'div',
+                      { className: 'pl-row pl-notify-event-title-row' },
+                      h('strong', null, eventItem.label),
+                      eventCustomized && h(Tag, { tone: 'info' }, '自定义模板'),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pl-notify-preview-link',
+                          'data-active': activeEvent === eventItem.key ? 'true' : undefined,
+                          onClick: () => setActiveEvent(eventItem.key),
+                        },
+                        '编辑模板',
+                      ),
+                    ),
+                    h('span', { className: 'pl-muted' }, eventItem.description),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'pl-notify-event-toggle' },
+                  h('span', { className: 'pl-notify-switch-state' }, cfg.enabled ? '发送通知' : '不发送'),
+                  h(Switch, {
+                    checked: cfg.enabled,
+                    'aria-label': `开启${eventItem.label}通知`,
+                    onChange: (next) => toggleEventEnabled(eventItem.key, next),
+                  }),
+                ),
+              ),
+              cfg.enabled &&
+                h(
+                  'div',
+                  {
+                    className: 'pl-notify-event-channels',
+                    role: 'group',
+                    'aria-label': `${eventItem.label}发送渠道`,
+                  },
+                  h('span', { className: 'pl-notify-channel-label' }, '引用渠道：'),
+                  globalChannels.length === 0
+                    ? h(
+                        Btn,
+                        {
+                          appearance: 'secondary',
+                          icon: 'plus',
+                          onClick: () => setQuickModal({ bindEventKey: eventItem.key }),
+                        },
+                        '新建并绑定通知渠道',
+                      )
+                    : h(
+                        'div',
+                        { className: 'pl-notify-channel-pills' },
+                        globalChannels.map((channel) => {
+                          const selected = cfg.channelIds.includes(channel.id)
+                          const def = NOTIFICATION_CHANNEL_DEFINITIONS[channel.type]
+                          return h(
+                            'button',
+                            {
+                              key: channel.id,
+                              type: 'button',
+                              className: 'pl-notify-channel-pill',
+                              'data-selected': selected ? 'true' : undefined,
+                              'aria-pressed': selected ? 'true' : 'false',
+                              onClick: () => toggleEventChannel(eventItem.key, channel.id),
+                            },
+                            h(Icon, { name: selected ? 'check' : (def?.icon ?? 'message-square'), size: 13 }),
+                            h('span', null, channel.name || def?.label || '未命名渠道'),
+                            h('small', null, def?.label ?? channel.type),
+                          )
+                        }),
+                      ),
+                  missingChannel &&
+                    globalChannels.length > 0 &&
+                    h('span', { className: 'pl-notify-warn-text' }, '请至少勾选一个通知渠道'),
+                ),
+            )
+          }),
+        ),
+      ),
+    ),
+    h(
+      'aside',
+      { className: 'pl-notify-aside', 'aria-label': '通知模板编辑与实时预览' },
+      h(
+        'div',
+        { className: 'pl-card pl-notify-preview-card' },
+        h(
+          'div',
+          { className: 'pl-row pl-row-between pl-notify-template-head' },
+          h(
+            'div',
+            { className: 'pl-notify-preview-head' },
+            h('strong', null, `通知模板配置 · ${activeEventMeta.label}`),
+            h('p', { className: 'pl-muted' }, '可按各触发阶段独立修改通知标题与正文内容，支持 {{变量}} 占位符与 Markdown。'),
+          ),
+          customized &&
+            h(
+              Btn,
+              {
+                appearance: 'ghost',
+                icon: 'refresh-cw',
+                onClick: () => resetTemplateToDefault(activeEvent),
+              },
+              '恢复默认',
+            ),
+        ),
+        h(
+          'div',
+          {
+            className: 'pl-editor-seg pl-notify-preview-tabs',
+            role: 'tablist',
+            'aria-label': '模板事件切换',
+            onKeyDown: (event) => handleTabListKeyDown(event, activeEvent, setActiveEvent),
+          },
+          NOTIFICATION_EVENTS.map((item) => {
+            const itemCustomized = isEventTemplateCustomized(item.key, events[item.key])
+            return h(
+              'button',
+              {
+                key: item.key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': activeEvent === item.key ? 'true' : 'false',
+                tabIndex: activeEvent === item.key ? 0 : -1,
+                'data-tab-key': item.key,
+                className: 'pl-editor-seg-btn',
+                'data-active': activeEvent === item.key ? 'true' : undefined,
+                onClick: () => setActiveEvent(item.key),
+              },
+              item.shortLabel,
+              itemCustomized && h('span', { className: 'pl-notify-custom-dot', title: '已修改模板' }),
+            )
+          }),
+        ),
+        h(Input, {
+          label: '通知标题',
+          value: activeCfg.title,
+          placeholder: DEFAULT_NOTIFICATION_TEMPLATES[activeEvent]?.title ?? '',
+          onChange: (value) => updateEventConfig(activeEvent, { title: value }),
+        }),
+        h(Area, {
+          label: '通知内容模板',
+          rows: 6,
+          value: activeCfg.template,
+          placeholder: DEFAULT_NOTIFICATION_TEMPLATES[activeEvent]?.template ?? '',
+          onChange: (value) => updateEventConfig(activeEvent, { template: value }),
+        }),
+        h(
+          'div',
+          { className: 'pl-notify-tokens', role: 'group', 'aria-label': '点击插入模板变量' },
+          h('span', { className: 'pl-muted pl-notify-tokens-label' }, '点击插入变量：'),
+          [...NOTIFICATION_TEMPLATE_VARIABLES, ...pipelineVarTokens].map((item) =>
+            h(
+              'button',
+              {
+                key: item.token,
+                type: 'button',
+                className: 'pl-notify-token-chip pl-code',
+                title: `插入 ${item.label} (${item.token})`,
+                onClick: () => insertVariableToken(item.token),
+              },
+              item.token,
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'pl-notify-mock', 'data-event': activeEvent },
+          h('span', { className: 'pl-notify-mock-badge' }, '实时渲染预览'),
+          h('div', { className: 'pl-notify-mock-title' }, previewMessage.title),
+          h('pre', { className: 'pl-notify-mock-body' }, previewMessage.body),
+        ),
+      ),
+    ),
+    quickModal &&
+      h(
+        Dialog,
+        {
+          open: true,
+          className: 'pl-studio-modal',
+          rootClassName: 'pl-studio-modal-root',
+          title: '新建插件全局通知渠道',
+          width: 620,
+          size: 'md',
+          footer: null,
+          onCancel: () => setQuickModal(null),
+          destroyOnHidden: true,
+        },
+        h(NotificationChannelForm, {
+          services,
+          channel: null,
+          existingChannels: globalChannels,
+          onClose: () => setQuickModal(null),
+          onSaved: async (savedChannel) => {
+            const bindKey = quickModal.bindEventKey
+            setQuickModal(null)
+            await refreshState?.()
+            if (savedChannel?.id) {
+              updateNotifications((base) => {
+                const nextEvents = { ...base.events }
+                if (bindKey && nextEvents[bindKey]) {
+                  nextEvents[bindKey] = {
+                    ...nextEvents[bindKey],
+                    enabled: true,
+                    channelIds: [...new Set([...nextEvents[bindKey].channelIds, savedChannel.id])],
+                  }
+                } else {
+                  for (const ev of NOTIFICATION_EVENTS) {
+                    if (nextEvents[ev.key]?.enabled && nextEvents[ev.key].channelIds.length === 0) {
+                      nextEvents[ev.key] = { ...nextEvents[ev.key], channelIds: [savedChannel.id] }
+                    }
+                  }
+                }
+                return { ...base, events: nextEvents }
+              })
+            }
+          },
+        }),
+      ),
+  )
 }
 
 function uniqueNodeName(pipeline, base) {
@@ -343,7 +962,13 @@ function fieldVisible(field, params) {
 
 function nodeParamControl(field, params, snapshot, onChange) {
   if (field.type === 'select')
-    return h(SelectBox, { label: field.label, value: params[field.key] ?? '', options: field.options, onChange })
+    return h(SelectBox, {
+      label: field.label,
+      value: params[field.key] ?? '',
+      options: field.options,
+      hint: field.hint,
+      onChange,
+    })
   if (field.type === 'textarea')
     return h(Area, {
       label: field.label,
@@ -358,12 +983,14 @@ function nodeParamControl(field, params, snapshot, onChange) {
       label: field.label,
       type: 'number',
       value: params[field.key] ?? 0,
+      hint: field.hint,
       onChange: (value) => onChange(value === '' ? '' : Number(value)),
     })
   if (field.type === 'runner')
     return h(SelectBox, {
       label: field.label,
       value: params[field.key] ?? '',
+      hint: field.hint,
       options: [
         { value: '', label: '请选择 Runner' },
         ...(snapshot?.runners ?? []).map((runner) => ({
@@ -377,6 +1004,7 @@ function nodeParamControl(field, params, snapshot, onChange) {
     return h(SelectBox, {
       label: field.label,
       value: params[field.key] ?? '',
+      hint: field.hint,
       options: [
         { value: 'local', label: '本机 Docker' },
         ...(snapshot?.runners ?? []).map((runner) => ({ value: runner.id, label: runner.name })),
@@ -387,6 +1015,7 @@ function nodeParamControl(field, params, snapshot, onChange) {
     label: field.label,
     value: params[field.key] ?? '',
     placeholder: field.placeholder,
+    hint: field.hint,
     onChange,
   })
 }
@@ -413,6 +1042,21 @@ function nodeSummary(node, snapshot) {
     if (!runner) return '未选择 Runner'
     return `Runner：${runner.name}`
   }
+  if (node.type === 'file_write') {
+    return params.filePath ? `写入 ${firstLine(params.filePath)}` : '未填写文件名称'
+  }
+  if (node.type === 'file_read') {
+    const target = params.filePath ? firstLine(params.filePath) : '未填写文件名称'
+    if (params.sourceType === 'url') {
+      return params.sourceUrl ? `网络 → ${target}` : `未填写网络地址 → ${target}`
+    }
+    return params.sourcePath ? `宿主机 → ${target}` : `未填写源路径 → ${target}`
+  }
+  if (node.type === 'cos') {
+    const verb = params.action === 'download' ? '下载' : '上传'
+    const key = params.objectKey || params.localPath
+    return key ? `${verb} ${firstLine(key)}` : `${verb} · 未配置路径`
+  }
   if (node.type === 'deploy') {
     if (!params.host) return '未选择部署目标机器'
     const target =
@@ -428,7 +1072,7 @@ function nodeSummary(node, snapshot) {
     const url = String(params.url)
     return `${method} ${url.length > 40 ? `${url.slice(0, 40)}…` : url}`
   }
-  if (node.type === 'feishu') {
+  if (node.type === 'feishu' || node.type === 'wecom' || node.type === 'dingtalk') {
     if (!params.webhook) return '未填写 Webhook 地址'
     return firstLine(params.message) || '未填写消息内容'
   }
@@ -956,7 +1600,7 @@ function NodeConfigDrawer({ node, pipeline, snapshot, onChange, onDelete, onClos
   )
 }
 
-function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
+function PipelinesTab({ services, snapshot, refreshState, onOpenRun, onOpenConfig }) {
   const [draft, setDraft] = useState(null)
   const [detailTab, setDetailTab] = useState('basic')
   const [activeNodeId, setActiveNodeId] = useState(null)
@@ -967,6 +1611,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
   const [notice, setNotice] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmBack, setConfirmBack] = useState(false)
+  const [confirmGoConfig, setConfirmGoConfig] = useState(false)
   const [runTarget, setRunTarget] = useState(null)
   const pipelines = snapshot?.pipelines ?? []
   const latestRuns = latestRunMap(snapshot?.runHistory)
@@ -1312,6 +1957,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
               const stages = pipeline.stages ?? []
               const nodeCount = stages.reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0)
               const varCount = (pipeline.variables ?? []).length
+              const notifyCount = countEnabledNotificationEvents(pipeline.notifications)
               return h(
                 'div',
                 { key: pipeline.id, className: 'pl-pipeline-row', role: 'row', 'data-testid': `cicd-pipeline-row-${pipeline.id}` },
@@ -1327,7 +1973,7 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
                     h(
                       'span',
                       { className: 'pl-muted pl-pipeline-meta' },
-                      `${stages.length} 个阶段 · ${nodeCount} 个节点${varCount ? ` · ${varCount} 个变量` : ''} · 更新于 ${formatTime(pipeline.updatedAt)}`,
+                      `${stages.length} 个阶段 · ${nodeCount} 个节点${varCount ? ` · ${varCount} 个变量` : ''}${notifyCount ? ` · ${notifyCount} 项通知` : ''} · 更新于 ${formatTime(pipeline.updatedAt)}`,
                     ),
                     stages.length > 0 &&
                       h(
@@ -1412,6 +2058,13 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
   const draftStageCount = (draft.stages ?? []).length
   const draftNodeCount = (draft.stages ?? []).reduce((sum, stage) => sum + (stage.nodes?.length ?? 0), 0)
   const draftVarCount = (draft.variables ?? []).length
+  const draftNotifyCount = countEnabledNotificationEvents(draft.notifications)
+  const draftReferencedChannels = new Set(
+    NOTIFICATION_EVENT_KEYS.flatMap((key) =>
+      draft.notifications?.events?.[key]?.enabled ? (draft.notifications?.events?.[key]?.channelIds ?? []) : [],
+    ),
+  )
+  const draftChannelCount = draftReferencedChannels.size
   const sourceKindLabel = {
     none: '空运行工作区',
     local: '本地目录快照',
@@ -1528,6 +2181,16 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
         { className: 'pl-blueprint-rows' },
         h('div', { className: 'pl-blueprint-row' }, h('span', null, '代码工作区'), h('b', null, sourceKindLabel)),
         h('div', { className: 'pl-blueprint-row' }, h('span', null, '并行度上限'), h('b', null, `${draft.maxParallelNodes ?? 4} 并发`)),
+        h(
+          'div',
+          { className: 'pl-blueprint-row' },
+          h('span', null, '通知提醒'),
+          h(
+            'b',
+            null,
+            draftNotifyCount > 0 ? `已开启 ${draftNotifyCount} 项 · ${draftChannelCount} 渠道` : '未开启',
+          ),
+        ),
       ),
       h(
         'button',
@@ -1685,10 +2348,26 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
       }),
   )
 
+  const requestOpenGlobalConfig = () => {
+    if (!onOpenConfig) return
+    if (dirty) setConfirmGoConfig(true)
+    else onOpenConfig()
+  }
+
+  const notificationsPane = h(PipelineNotificationsPane, {
+    draft,
+    snapshot,
+    services,
+    refreshState,
+    onEdit: edit,
+    onOpenGlobalConfig: onOpenConfig ? requestOpenGlobalConfig : null,
+  })
+
   const detailTabItems = [
     ['basic', '基础信息'],
     ['variables', '变量设置'],
     ['flow', '流程配置'],
+    ['notifications', draftNotifyCount > 0 ? `通知提醒 (${draftNotifyCount})` : '通知提醒'],
   ]
   const selectDetailTab = (key) => {
     setDetailTab(key)
@@ -1776,7 +2455,13 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
             ),
           ),
       ),
-    detailTab === 'basic' ? basicPane : detailTab === 'variables' ? variablesPane : flowPane,
+    detailTab === 'basic'
+      ? basicPane
+      : detailTab === 'variables'
+        ? variablesPane
+        : detailTab === 'notifications'
+          ? notificationsPane
+          : flowPane,
     confirmDelete &&
       h(
         ConfirmDialog,
@@ -1815,6 +2500,25 @@ function PipelinesTab({ services, snapshot, refreshState, onOpenRun }) {
           },
         },
         h('p', null, '当前有未保存的修改，返回列表后将丢失这些修改。'),
+      ),
+    confirmGoConfig &&
+      h(
+        ConfirmDialog,
+        {
+          open: true,
+          rootClassName: 'pl-studio-modal-root',
+          title: '前往插件配置页',
+          destructive: true,
+          confirmOnEnter: false,
+          confirmLabel: '放弃草稿并前往',
+          cancelLabel: '留在当前页',
+          onCancel: () => setConfirmGoConfig(false),
+          onConfirm: () => {
+            setConfirmGoConfig(false)
+            onOpenConfig?.()
+          },
+        },
+        h('p', null, '当前流水线有未保存的修改，切换至插件「配置」页将丢失草稿（也可直接点击当前页「新建通知渠道」在不离开编辑器的情况下创建渠道）。'),
       ),
     renderRunDialog(),
   )
@@ -2157,6 +2861,9 @@ function RunNodeCard({ node, names, selected, nowMs }) {
   }, [selected])
   const outputTags = [
     outputs.image && ['镜像', outputs.image],
+    outputs.path && ['文件', outputs.path],
+    outputs.objectKey && ['COS 对象', outputs.objectKey],
+    outputs.bytes !== undefined && ['大小', `${outputs.bytes} B`],
     outputs.url && ['地址', outputs.url],
     outputs.container && ['容器', outputs.container],
     outputs.status !== undefined && ['状态码', String(outputs.status)],
@@ -2545,6 +3252,27 @@ function RunDetail({ services, runId, onCancel, showNotice }) {
               'li',
               { key: approval.id },
               `${approval.nodeName} · ${APPROVAL_LABEL[approval.status] ?? approval.status}${approval.decidedAt ? ` · ${formatTime(approval.decidedAt)}` : ''}${approval.note ? ` · 备注：${approval.note}` : ''}`,
+            ),
+          ),
+        ),
+      ),
+    (run.notifications ?? []).length > 0 &&
+      h(
+        Disclosure,
+        { summary: `通知投递记录（${run.notifications.length}）` },
+        h(
+          'ul',
+          { className: 'pl-list pl-notify-delivery-list' },
+          run.notifications.map((item) =>
+            h(
+              'li',
+              { key: item.id, className: 'pl-notify-delivery-item' },
+              h(Tag, { tone: item.ok ? 'info' : 'bad' }, item.ok ? '已送达' : '失败'),
+              h('strong', null, NOTIFICATION_EVENT_LABEL[item.event] ?? item.event),
+              item.detail && h('span', { className: 'pl-muted' }, `（${item.detail}）`),
+              h('span', null, `→ ${item.channelName}（${item.channelLabel ?? item.channelType}）`),
+              h('span', { className: 'pl-muted' }, formatTime(item.sentAt)),
+              item.error && h('span', { className: 'pl-notify-warn-text' }, `原因：${item.error}`),
             ),
           ),
         ),
@@ -3092,6 +3820,30 @@ function ConfigTab({ services, snapshot, refreshState }) {
   }
 
   const runners = snapshot?.runners ?? []
+  const notificationChannels = snapshot?.notificationChannels ?? []
+  const pipelines = snapshot?.pipelines ?? []
+
+  const channelRefCounts = useMemo(() => {
+    const counts = new Map()
+    for (const pipeline of pipelines) {
+      const events = pipeline.notifications?.events
+      if (!events || typeof events !== 'object') continue
+      const usedInPipeline = new Set()
+      for (const key of NOTIFICATION_EVENT_KEYS) {
+        for (const id of events[key]?.channelIds ?? []) usedInPipeline.add(id)
+      }
+      for (const id of usedInPipeline) counts.set(id, (counts.get(id) ?? 0) + 1)
+    }
+    return counts
+  }, [pipelines])
+
+  const channelAccentOf = (type) =>
+    ({
+      wecom: 'var(--pl-type-wecom)',
+      dingtalk: 'var(--pl-type-dingtalk)',
+      feishu: 'var(--pl-type-feishu)',
+      webhook: 'var(--pl-type-http)',
+    })[type] ?? 'var(--pl-accent)'
 
   return h(
     'div',
@@ -3187,6 +3939,158 @@ function ConfigTab({ services, snapshot, refreshState }) {
             ),
           ),
         ),
+    h(
+      'div',
+      { className: 'pl-row pl-row-between pl-list-head pl-config-subhead' },
+      h(
+        'div',
+        { className: 'pl-list-head-copy' },
+        h(
+          'h2',
+          { className: 'pl-section-title' },
+          `通知渠道（${notificationChannels.length}/${MAX_GLOBAL_NOTIFICATION_CHANNELS}）`,
+        ),
+        h(
+          'p',
+          { className: 'pl-muted' },
+          '在 CI/CD 插件内统一配置企微机器人、钉钉机器人、飞书机器人与自定义 Webhook，供各流水线在「通知提醒」页签中勾选引用。',
+        ),
+      ),
+      h(
+        Btn,
+        {
+          appearance: 'primary',
+          icon: 'plus',
+          disabled: notificationChannels.length >= MAX_GLOBAL_NOTIFICATION_CHANNELS,
+          onClick: () => setDialog({ kind: 'channel', channel: null }),
+        },
+        '添加通知渠道',
+      ),
+    ),
+    !notificationChannels.length
+      ? h(
+          'div',
+          { className: 'pl-card pl-empty-card' },
+          h(Empty, {
+            title: '还没有配置通知渠道',
+            message: '添加后可在插件内任意流水线的「通知提醒」页签中直接勾选该渠道接收提醒。',
+            action: h(
+              Btn,
+              {
+                appearance: 'primary',
+                icon: 'plus',
+                onClick: () => setDialog({ kind: 'channel', channel: null }),
+              },
+              '添加通知渠道',
+            ),
+          }),
+        )
+      : h(
+          'div',
+          { className: 'pl-runner-grid', 'aria-label': '通知渠道' },
+          notificationChannels.map((channel) => {
+            const def = NOTIFICATION_CHANNEL_DEFINITIONS[channel.type] ?? NOTIFICATION_CHANNEL_DEFINITIONS.wecom
+            const refCount = channelRefCounts.get(channel.id) ?? 0
+            return h(
+              'article',
+              {
+                key: channel.id,
+                className: 'pl-runner-card',
+                'data-testid': `cicd-global-channel-${channel.id}`,
+                style: { '--sheet-accent': channelAccentOf(channel.type) },
+              },
+              h(
+                'div',
+                { className: 'pl-runner-card-head' },
+                h('span', { className: 'pl-sheet-mark' }, h(Icon, { name: def.icon, size: 18 })),
+                h(
+                  'div',
+                  { className: 'pl-runner-card-title' },
+                  h('strong', null, channel.name),
+                  h('small', { className: 'pl-muted' }, def.label),
+                ),
+                h(
+                  'div',
+                  { className: 'pl-row' },
+                  h(Tag, { tone: 'info' }, 'Webhook 已脱敏'),
+                  channel.hasSignSecret && h(Tag, { tone: 'info' }, '已开启加签'),
+                  channel.hasSecretToken && h(Tag, { tone: 'info' }, '含校验令牌'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'pl-runner-specs' },
+                h(
+                  'div',
+                  { className: 'pl-runner-spec' },
+                  h('span', null, '渠道类型'),
+                  h('b', null, def.label),
+                ),
+                h(
+                  'div',
+                  { className: 'pl-runner-spec' },
+                  h('span', null, '流水线引用'),
+                  h('b', null, refCount > 0 ? `${refCount} 条流水线` : '暂未引用'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'pl-row pl-runner-actions' },
+                h(
+                  Btn,
+                  {
+                    icon: 'sliders-horizontal',
+                    onClick: () => setDialog({ kind: 'channel', channel }),
+                  },
+                  '编辑渠道',
+                ),
+                h(
+                  Btn,
+                  {
+                    appearance: 'ghost',
+                    icon: 'trash-2',
+                    onClick: () =>
+                      askConfirm({
+                        title: '删除通知渠道',
+                        destructive: true,
+                        confirmLabel: '删除',
+                        message: `确定删除通知渠道「${channel.name}」吗？${refCount > 0 ? `当前有 ${refCount} 条流水线引用，需先解除引用后才可删除。` : ''}`,
+                        action: () => mutateService(services, 'notificationChannel.delete', { id: channel.id }),
+                      }),
+                  },
+                  '删除',
+                ),
+              ),
+            )
+          }),
+        ),
+    dialog?.kind === 'channel' &&
+      h(
+        Dialog,
+        {
+          open: true,
+          className: 'pl-studio-modal',
+          rootClassName: 'pl-studio-modal-root',
+          title: dialog.channel ? `编辑通知渠道 · ${dialog.channel.name}` : '添加通知渠道',
+          width: 620,
+          size: 'md',
+          footer: null,
+          onCancel: () => setDialog(null),
+          destroyOnHidden: true,
+        },
+        h(NotificationChannelForm, {
+          services,
+          channel: dialog.channel,
+          existingChannels: notificationChannels.filter((item) => item.id !== dialog.channel?.id),
+          askConfirm,
+          onClose: () => setDialog(null),
+          onSaved: async () => {
+            await refreshState()
+            setDialog(null)
+            setNotice('通知渠道已保存')
+          },
+        }),
+      ),
     dialog?.kind === 'runner' &&
       h(
         Dialog,
@@ -3374,6 +4278,7 @@ function PipelineStudio({ services, binding }) {
               services,
               snapshot,
               refreshState,
+              onOpenConfig: () => switchStudioTab('config'),
               onOpenRun: (runId) => {
                 setSelectedRunId(runId)
                 setTab('runs')
